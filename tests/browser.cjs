@@ -28,6 +28,11 @@ test("registers a sample, schedules checks, renders history and removes the endp
     await card.getByRole("button", { name: "Check now" }).click();
     await page.getByRole("alert").waitFor();
     assert.match(await page.getByRole("alert").textContent(), /recent check|next check/);
+    await card.getByRole("button", { name: "Pause schedule" }).click();
+    await card.getByText("Paused", { exact: true }).waitFor();
+    await page.reload();
+    await card.getByRole("button", { name: "Resume schedule" }).click();
+    await card.getByText("Available", { exact: true }).waitFor();
     await card.getByText("Remove endpoint", { exact: true }).click();
     await card.getByRole("button", { name: "Confirm removal" }).click();
     await card.waitFor({ state: "detached" });

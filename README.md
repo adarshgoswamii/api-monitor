@@ -10,7 +10,7 @@ Use Node.js 24 with its built-in SQLite module. From the repository root:
 node server.mjs
 ```
 
-Open `http://127.0.0.1:3003/`. Register a sample scenario and refresh the dashboard after the first scheduled check. Checkout includes a simulated HTTP failure. Search includes a simulated timeout. Sample results and latency are generated from fixtures. Live endpoint latency is measured from URL validation through the final response headers, including DNS and redirects.
+Open `http://127.0.0.1:3003/`. Register a sample scenario and refresh the dashboard after the first scheduled check. Pause or resume the schedule without losing history. While paused, you can still run a manual check. Checkout includes a simulated HTTP failure. Search includes a simulated timeout. Sample results and latency are generated from fixtures. Live endpoint latency is measured from URL validation through the final response headers, including DNS and redirects.
 
 The monitor runs one check at a time. Each endpoint is scheduled at most once a minute by default. Manual checks use a 15-second per-endpoint cooldown and a one-second global start interval. SQLite stores up to 100 results per endpoint. Removing an endpoint also removes its history. The dashboard supports up to 12 endpoints.
 
@@ -33,12 +33,12 @@ The probe checks every DNS answer, rejects private, link-local, loopback and res
 node --test tests/*.test.mjs
 ```
 
-Tests use mocked DNS and HTTP responses for SSRF, redirect, timeout and failure scenarios. The SQLite tests verify validation, limits, persistence and history retention. With a fresh sample server and Playwright available:
+Tests use mocked DNS and HTTP responses for SSRF, redirect, timeout and failure scenarios. The SQLite tests verify validation, limits, persistence, pause and resume, migration from the first prototype, and history retention. With a fresh sample server and Playwright available:
 
 ```sh
 CHROMIUM_PATH=/usr/bin/chromium node --test tests/browser.cjs
 ```
 
-The browser test covers scheduling, history, cooldown, deletion, responsive layout and rejection of unauthorized form submissions.
+The browser test covers scheduling, history, cooldown, pause and resume, deletion, responsive layout and rejection of unauthorized form submissions.
 
 MIT. See [LICENSE](LICENSE).

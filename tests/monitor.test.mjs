@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -76,4 +77,58 @@ test("live endpoints use validated targets and pass the configured timeout", asy
   const id = monitor.register({ ...live, target: "https://status.example.com/health" });
   assert.equal((await monitor.check(id)).status, 204);
   assert.equal(monitor.history(id)[0].latency_ms, 12);
+});
+
+test("pause persists, preserves history, and excludes only scheduled checks", async () => {
+  let now = 100000;
+  const directory = mkdtempSync(join(tmpdir(), "api-monitor-"));
+  const path = join(directory, "paused.sqlite");
+  let monitor = new Monitor({ path, now: () => now });
+  try {
+    const catalog = monitor.register({ name: "Catalog", target: "catalog", timeoutMs: 1500, mode: "sample" });
+    const search = monitor.register({ name: "Search", target: "search", timeoutMs: 1500, mode: "sample" });
+    assert.equal(monitor.nextScheduled(60000), catalog);
+    await monitor.check(catalog);
+    assert.equal(monitor.nextScheduled(60000), search);
+    monitor.setPaused(catalog, true);
+    monitor.setPaused(search, true);
+    now += 60000;
+    assert.equal(monitor.nextScheduled(60000), undefined);
+    assert.equal((await monitor.check(catalog)).status, 200);
+    monitor.close();
+    monitor = new Monitor({ path, now: () => now });
+    assert.equal(monitor.endpoints()[0].paused, 1);
+    assert.equal(monitor.history(catalog).length, 2);
+    monitor.setPaused(search, false);
+    assert.equal(monitor.nextScheduled(60000), search);
+  } finally {
+    monitor.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("upgrades the original database schema without changing stored checks", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "api-monitor-"));
+  const path = join(directory, "legacy.sqlite");
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`
+    CREATE TABLE endpoints (id INTEGER PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL UNIQUE,
+      timeout_ms INTEGER NOT NULL, mode TEXT NOT NULL, checks_run INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE checks (id INTEGER PRIMARY KEY, endpoint_id INTEGER NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
+      checked_at INTEGER NOT NULL, status INTEGER, latency_ms INTEGER NOT NULL, failure TEXT);
+    INSERT INTO endpoints VALUES (7, 'Catalog', 'catalog', 1500, 'sample', 1);
+    INSERT INTO checks VALUES (1, 7, 1000, 200, 44, NULL);
+  `);
+  legacy.close();
+  const monitor = new Monitor({ path, now: () => 2000 });
+  try {
+    assert.equal(monitor.endpoints()[0].paused, 0);
+    assert.equal(monitor.history(7)[0].latency_ms, 44);
+    assert.equal(monitor.nextScheduled(60000), undefined);
+    monitor.setPaused(7, true);
+    assert.equal(monitor.endpoints()[0].paused, 1);
+  } finally {
+    monitor.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

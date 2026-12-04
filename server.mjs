@@ -37,11 +37,11 @@ function form(action, fields, id) {
     ${fields}</form>`;
 }
 
-function registration() {
+function registration(openSample) {
   const targets = [...demoTargets].map(([id, target]) => `<option value="${id}">${target.label}</option>`).join("");
   const timeout = '<label>Timeout (ms)<input name="timeout" type="number" value="1500" min="250" max="10000" step="1" required></label>';
   return `<section aria-labelledby="add-heading"><h2 id="add-heading">Register endpoint</h2>
-    <details${hosts.size ? "" : " open"}><summary>Sample scenario</summary>
+    <details${openSample ? " open" : ""}><summary>Sample scenario</summary>
     ${form("sample", `<div class="fields"><label>Name<input name="name" required maxlength="60" placeholder="Checkout API"></label>
     <label>Scenario<select name="target">${targets}</select></label>${timeout}<button>Add sample</button></div>`)}</details>
     ${hosts.size ? `<details><summary>Live HTTPS endpoint</summary>
@@ -58,7 +58,8 @@ function endpointCard(endpoint) {
   const successes = rows.filter(row => row.failure === null).length;
   const availability = rows.length ? `${(successes / rows.length * 100).toFixed(1)}%` : "—";
   const scale = Math.max(1, ...rows.slice(0, 6).map(row => row.latency_ms));
-  const status = endpoint.mode === "live" && !hosts.size ? "Paused" :
+  const unavailable = endpoint.mode === "live" && !hosts.size;
+  const status = unavailable ? "Disabled" : endpoint.paused ? "Paused" :
     latest ? (latest.failure ? "Failed" : "Available") : "Waiting";
   const chart = rows.slice(0, 6).map(row => `
     <li><span>${time(row.checked_at).slice(11, 19)}</span>
@@ -80,8 +81,11 @@ function endpointCard(endpoint) {
       <thead><tr><th scope="col">Time</th><th scope="col">HTTP</th><th scope="col">Latency</th><th scope="col">Result</th></tr></thead>
       <tbody>${table}</tbody></table></div></details>` : '<p class="muted">Waiting for the first check.</p>'}
     <div class="controls">
-      ${status === "Paused" ? '<p class="muted">Live checks are disabled for this instance.</p>' :
-      form("check", '<button>Check now</button>', endpoint.id)}
+      ${unavailable ? '<p class="muted">Live checks are disabled for this instance.</p>' : `
+        ${form("check", '<button>Check now</button>', endpoint.id)}
+        ${form(endpoint.paused ? "resume" : "pause",
+          `<button class="secondary">${endpoint.paused ? "Resume schedule" : "Pause schedule"}</button>`, endpoint.id)}
+      `}
       <details><summary>Remove endpoint</summary><p>This removes its stored history.</p>
         ${form("remove", '<button class="secondary">Confirm removal</button>', endpoint.id)}</details>
     </div></article>`;
@@ -99,7 +103,7 @@ function dashboard(message = "", error = false) {
       <p class="lede">Track HTTP outcomes, response time, and recent check history.</p>
       <p class="muted">Checks are scheduled every ${intervalMs / 1000}s per endpoint. Sample scenarios use simulated outcomes and latency.</p>
       ${message ? `<p class="feedback" role="${error ? "alert" : "status"}">${html(message)}</p>` : ""}
-      ${registration()}
+      ${registration(endpoints.length === 0 && hosts.size === 0)}
       <section aria-labelledby="endpoint-heading"><h2 id="endpoint-heading">Monitored endpoints</h2>
       ${endpoints.length ? `<div class="cards">${endpoints.map(endpointCard).join("")}</div>` :
         '<p class="empty">Register a sample scenario to collect your first result.</p>'}</section>
@@ -161,12 +165,19 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 5000 }, asy
         name: fields.get("name"), target: fields.get("target"), timeoutMs: Number(fields.get("timeout")), mode: action,
       });
       message = "Endpoint registered.";
-    } else if (action === "check" || action === "remove") {
+    } else if (["check", "remove", "pause", "resume"].includes(action)) {
       const id = Number(fields.get("id"));
       if (!Number.isSafeInteger(id) || id < 1) throw new InputError("Endpoint not found.");
-      if (action === "check") await monitor.check(id);
-      else monitor.delete(id);
-      message = action === "check" ? "Check recorded." : "Endpoint removed.";
+      if (action === "check") {
+        await monitor.check(id);
+        message = "Check recorded.";
+      } else if (action === "remove") {
+        monitor.delete(id);
+        message = "Endpoint removed.";
+      } else {
+        monitor.setPaused(id, action === "pause");
+        message = action === "pause" ? "Scheduled checks paused." : "Scheduled checks resumed.";
+      }
     } else {
       throw new InputError("Unknown dashboard action.");
     }
@@ -178,13 +189,9 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 5000 }, asy
 });
 
 const schedule = setInterval(async () => {
-  const candidates = monitor.endpoints().filter(endpoint => endpoint.mode === "sample" || hosts.size).map(endpoint => ({
-    id: endpoint.id,
-    last: monitor.history(endpoint.id)[0]?.checked_at ?? 0,
-  })).sort((first, second) => first.last - second.last);
-  if (!candidates.length || Date.now() - candidates[0].last < intervalMs) return;
   try {
-    await monitor.check(candidates[0].id, { intervalMs });
+    const id = monitor.nextScheduled(intervalMs);
+    if (id !== undefined) await monitor.check(id, { intervalMs });
   } catch (error) {
     if (!(error instanceof InputError)) console.error("Could not store a scheduled check.");
   }

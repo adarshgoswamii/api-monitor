@@ -27,7 +27,8 @@ export class Monitor {
       CREATE TABLE IF NOT EXISTS endpoints (
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL UNIQUE,
         timeout_ms INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('sample', 'live')),
-        checks_run INTEGER NOT NULL DEFAULT 0
+        checks_run INTEGER NOT NULL DEFAULT 0,
+        paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1))
       );
       CREATE TABLE IF NOT EXISTS checks (
         id INTEGER PRIMARY KEY, endpoint_id INTEGER NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
@@ -35,6 +36,18 @@ export class Monitor {
       );
       CREATE INDEX IF NOT EXISTS checks_endpoint ON checks (endpoint_id, id DESC);
     `);
+    // Preserve endpoint IDs and history when opening a database from the first prototype.
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.#db.prepare("PRAGMA table_info(endpoints)").all().some(column => column.name === "paused")) {
+        this.#db.exec("ALTER TABLE endpoints ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1))");
+      }
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      this.#db.close();
+      throw error;
+    }
   }
 
   register({ name, target, timeoutMs, mode }) {
@@ -70,12 +83,31 @@ export class Monitor {
     return this.#db.prepare("SELECT * FROM checks WHERE endpoint_id = ? ORDER BY id DESC").all(id);
   }
 
+  setPaused(id, paused) {
+    if (!this.#db.prepare("UPDATE endpoints SET paused = ? WHERE id = ?").run(Number(paused), id).changes) {
+      throw new InputError("Endpoint not found.");
+    }
+  }
+
+  nextScheduled(intervalMs) {
+    return this.#db.prepare(`
+      SELECT id FROM (
+        SELECT e.id, (
+          SELECT c.checked_at FROM checks c WHERE c.endpoint_id = e.id ORDER BY c.id DESC LIMIT 1
+        ) AS last_check
+        FROM endpoints e WHERE e.paused = 0 AND (e.mode = 'sample' OR ?)
+      )
+      WHERE last_check IS NULL OR last_check <= ?
+      ORDER BY last_check, id LIMIT 1
+    `).get(Number(Boolean(this.#probe)), this.#now() - intervalMs)?.id;
+  }
+
   async check(id, { intervalMs = 15000 } = {}) {
     const endpoint = this.#db.prepare("SELECT * FROM endpoints WHERE id = ?").get(id);
     if (!endpoint) throw new InputError("Endpoint not found.");
     if (endpoint.mode === "live" && !this.#probe) throw new InputError("Live probes are disabled.");
     const now = this.#now();
-    const last = this.history(id)[0];
+    const last = this.#db.prepare("SELECT checked_at FROM checks WHERE endpoint_id = ? ORDER BY id DESC LIMIT 1").get(id);
     if (this.#active || now - this.#lastStart < 1000) throw new InputError("A recent check is still being processed. Try again shortly.");
     if (last && now - last.checked_at < intervalMs) {
       throw new InputError(`The next check is available in ${Math.ceil((intervalMs - now + last.checked_at) / 1000)}s.`);
