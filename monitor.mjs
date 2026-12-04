@@ -1,0 +1,157 @@
+import { DatabaseSync } from "node:sqlite";
+import { InputError, validateUrl } from "./probe.mjs";
+
+export const demoTargets = new Map([
+  ["catalog", { label: "Catalog API", samples: [[200, 44], [200, 61], [200, 55], [200, 72], [200, 48]] }],
+  ["checkout", { label: "Checkout API", samples: [[200, 103], [200, 115], [503, 190], [200, 98], [200, 121]] }],
+  ["search", { label: "Search API", samples: [[200, 79], [null, 1500], [200, 96], [200, 85], [200, 89]] }],
+]);
+const historyLimit = 100;
+const endpointLimit = 12;
+
+export class Monitor {
+  #db;
+  #probe;
+  #allowed;
+  #now;
+  #active = false;
+  #lastStart = -Infinity;
+
+  constructor({ path = ":memory:", probe, allowedHosts = new Set(), now = Date.now } = {}) {
+    this.#db = new DatabaseSync(path);
+    this.#probe = probe;
+    this.#allowed = allowedHosts;
+    this.#now = now;
+    this.#db.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS endpoints (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL UNIQUE,
+        timeout_ms INTEGER NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('sample', 'live')),
+        checks_run INTEGER NOT NULL DEFAULT 0,
+        paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1))
+      );
+      CREATE TABLE IF NOT EXISTS checks (
+        id INTEGER PRIMARY KEY, endpoint_id INTEGER NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
+        checked_at INTEGER NOT NULL, status INTEGER, latency_ms INTEGER NOT NULL, failure TEXT
+      );
+      CREATE INDEX IF NOT EXISTS checks_endpoint ON checks (endpoint_id, id DESC);
+    `);
+    // Preserve endpoint IDs and history when opening a database from the first prototype.
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.#db.prepare("PRAGMA table_info(endpoints)").all().some(column => column.name === "paused")) {
+        this.#db.exec("ALTER TABLE endpoints ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1))");
+      }
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      this.#db.close();
+      throw error;
+    }
+  }
+
+  register({ name, target, timeoutMs, mode }) {
+    const title = typeof name === "string" ? name.trim() : "";
+    if (!title || title.length > 60 || /[\p{Cc}]/u.test(title)) {
+      throw new InputError("Enter a name between 1 and 60 characters.");
+    }
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 250 || timeoutMs > 10000) {
+      throw new InputError("Set a timeout from 250 to 10,000 ms.");
+    }
+    if (this.endpoints().length >= endpointLimit) throw new InputError("Endpoint limit reached.");
+    if (mode === "sample") {
+      if (!demoTargets.has(target)) throw new InputError("Choose a sample scenario.");
+    } else if (mode === "live" && this.#probe) {
+      target = validateUrl(target, this.#allowed).href;
+    } else {
+      throw new InputError("Live probes are disabled.");
+    }
+    if (this.#db.prepare("SELECT id FROM endpoints WHERE target = ?").get(target)) {
+      throw new InputError("That endpoint is already registered.");
+    }
+    const result = this.#db.prepare(
+      "INSERT INTO endpoints (name, target, timeout_ms, mode) VALUES (?, ?, ?, ?)",
+    ).run(title, target, timeoutMs, mode);
+    return Number(result.lastInsertRowid);
+  }
+
+  endpoints() {
+    return this.#db.prepare("SELECT * FROM endpoints ORDER BY id").all();
+  }
+
+  history(id) {
+    return this.#db.prepare("SELECT * FROM checks WHERE endpoint_id = ? ORDER BY id DESC").all(id);
+  }
+
+  setPaused(id, paused) {
+    if (!this.#db.prepare("UPDATE endpoints SET paused = ? WHERE id = ?").run(Number(paused), id).changes) {
+      throw new InputError("Endpoint not found.");
+    }
+  }
+
+  nextScheduled(intervalMs) {
+    return this.#db.prepare(`
+      SELECT id FROM (
+        SELECT e.id, (
+          SELECT c.checked_at FROM checks c WHERE c.endpoint_id = e.id ORDER BY c.id DESC LIMIT 1
+        ) AS last_check
+        FROM endpoints e WHERE e.paused = 0 AND (e.mode = 'sample' OR ?)
+      )
+      WHERE last_check IS NULL OR last_check <= ?
+      ORDER BY last_check, id LIMIT 1
+    `).get(Number(Boolean(this.#probe)), this.#now() - intervalMs)?.id;
+  }
+
+  async check(id, { intervalMs = 15000 } = {}) {
+    const endpoint = this.#db.prepare("SELECT * FROM endpoints WHERE id = ?").get(id);
+    if (!endpoint) throw new InputError("Endpoint not found.");
+    if (endpoint.mode === "live" && !this.#probe) throw new InputError("Live probes are disabled.");
+    const now = this.#now();
+    const last = this.#db.prepare("SELECT checked_at FROM checks WHERE endpoint_id = ? ORDER BY id DESC LIMIT 1").get(id);
+    if (this.#active || now - this.#lastStart < 1000) throw new InputError("A recent check is still being processed. Try again shortly.");
+    if (last && now - last.checked_at < intervalMs) {
+      throw new InputError(`The next check is available in ${Math.ceil((intervalMs - now + last.checked_at) / 1000)}s.`);
+    }
+    this.#active = true;
+    this.#lastStart = now;
+    try {
+      let result;
+      if (endpoint.mode === "sample") {
+        const { samples } = demoTargets.get(endpoint.target);
+        const [status, latencyMs] = samples[endpoint.checks_run % samples.length];
+        result = status === null || latencyMs > endpoint.timeout_ms
+          ? { status: null, failure: "Simulated timeout.", latencyMs: endpoint.timeout_ms }
+          : { status, failure: status < 300 ? null : `Simulated HTTP ${status}.`, latencyMs };
+      } else {
+        result = await this.#probe(endpoint.target, { allowedHosts: this.#allowed, timeoutMs: endpoint.timeout_ms });
+      }
+      this.#db.exec("BEGIN");
+      try {
+        this.#db.prepare(
+          "INSERT INTO checks (endpoint_id, checked_at, status, latency_ms, failure) VALUES (?, ?, ?, ?, ?)",
+        ).run(id, now, result.status, result.latencyMs, result.failure);
+        this.#db.prepare("UPDATE endpoints SET checks_run = checks_run + 1 WHERE id = ?").run(id);
+        this.#db.prepare(`DELETE FROM checks WHERE endpoint_id = ? AND id IN
+          (SELECT id FROM checks WHERE endpoint_id = ? ORDER BY id DESC LIMIT -1 OFFSET ?)`).run(id, id, historyLimit);
+        this.#db.exec("COMMIT");
+      } catch (error) {
+        this.#db.exec("ROLLBACK");
+        throw error;
+      }
+      return result;
+    } finally {
+      this.#active = false;
+    }
+  }
+
+  delete(id) {
+    if (this.#active) throw new InputError("Wait for the current check to finish.");
+    if (!this.#db.prepare("DELETE FROM endpoints WHERE id = ?").run(id).changes) {
+      throw new InputError("Endpoint not found.");
+    }
+  }
+
+  close() {
+    this.#db.close();
+  }
+}

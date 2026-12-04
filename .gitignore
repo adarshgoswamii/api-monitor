@@ -25,3 +25,6 @@ coverage/
 .DS_Store
 Thumbs.db
 *.log
+
+# Local monitor history
+/data/
