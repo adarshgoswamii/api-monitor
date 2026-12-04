@@ -1,0 +1,105 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { probeEndpoint, validateUrl } from "../probe.mjs";
+
+const allowedHosts = new Set(["status.example.com", "cdn.example.com"]);
+const url = "https://status.example.com/health";
+const records = [{ address: "93.184.216.34", family: 4 }];
+const options = { allowedHosts, timeoutMs: 250, resolve: async () => records };
+
+test("accepts only explicit approved HTTPS origins and safe URL components", () => {
+  assert.equal(validateUrl(url, allowedHosts).href, url);
+  for (const target of [
+    "https://unapproved.example.com/", "https://status.example.com:8443/", "http://status.example.com/",
+    "https://user:password@status.example.com/", "https://status.example.com/?token=value",
+    "https://status.example.com/#internal", "https://127.0.0.1/", "https://[::1]/", "https://2130706433/",
+  ]) assert.throws(() => validateUrl(target, allowedHosts));
+});
+
+test("rejects private, metadata, mapped and mixed DNS answers before making a request", async () => {
+  for (const address of [
+    "10.41.0.1", "127.0.0.1", "169.254.169.254", "192.168.1.1", "100.64.0.1",
+    "0.0.0.0", "224.0.0.1", "::1", "::ffff:169.254.169.254", "fc00::1", "fe80::1", "2002::1",
+  ]) {
+    let requests = 0;
+    const result = await probeEndpoint(url, {
+      ...options,
+      resolve: async () => [...records, { address, family: address.includes(":") ? 6 : 4 }],
+      send: async () => { requests++; throw new Error("Unexpected request"); },
+    });
+    assert.equal(result.failure, "DNS returned a restricted address.", address);
+    assert.equal(requests, 0);
+  }
+});
+
+test("follows only approved redirects and passes the validated address to the transport", async () => {
+  const log = [];
+  const result = await probeEndpoint(url, {
+    ...options,
+    send: async (target, address) => {
+      log.push([target.hostname, address.address]);
+      return target.hostname === "status.example.com"
+        ? { status: 302, location: "https://cdn.example.com/ok" }
+        : { status: 204 };
+    },
+  });
+  assert.equal(result.status, 204);
+  assert.equal(result.failure, null);
+  assert.deepEqual(log, [
+    ["status.example.com", "93.184.216.34"],
+    ["cdn.example.com", "93.184.216.34"],
+  ]);
+});
+
+test("blocks an unsafe redirect and limits a redirect chain", async () => {
+  let requests = 0;
+  const result = await probeEndpoint(url, {
+    ...options,
+    send: async () => {
+      requests++;
+      return { status: 302, location: "http://169.254.169.254/" };
+    },
+  });
+  assert.equal(result.failure, "Redirect destination was blocked.");
+  assert.equal(requests, 1);
+  const loop = await probeEndpoint(url, {
+    ...options, send: async () => ({ status: 302, location: "/another-health" }),
+  });
+  assert.equal(loop.failure, "Redirect limit reached.");
+});
+
+test("rejects a redirect whose approved hostname resolves to a private address", async () => {
+  let requests = 0;
+  const result = await probeEndpoint(url, {
+    ...options,
+    resolve: async host => host === "cdn.example.com" ? [{ address: "127.0.0.1", family: 4 }] : records,
+    send: async () => {
+      requests++;
+      return { status: 302, location: "https://cdn.example.com/blocked" };
+    },
+  });
+  assert.equal(result.failure, "DNS returned a restricted address.");
+  assert.equal(requests, 1);
+});
+
+test("applies a deadline to DNS resolution", async () => {
+  const keepAlive = setTimeout(() => {}, 500);
+  try {
+    const result = await probeEndpoint(url, {
+      ...options, timeoutMs: 20, resolve: async () => new Promise(() => {}),
+    });
+    assert.equal(result.failure, "Request timed out.");
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
+
+test("reports HTTP failures and hides transport internals", async () => {
+  const status = await probeEndpoint(url, { ...options, send: async () => ({ status: 503 }) });
+  assert.equal(status.status, 503);
+  assert.equal(status.failure, "HTTP 503.");
+  const transport = await probeEndpoint(url, {
+    ...options, send: async () => { throw new Error("private network diagnostic"); },
+  });
+  assert.equal(transport.failure, "DNS, connection, or TLS failure.");
+});
