@@ -1,0 +1,27 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+token.json
+
+# Dependencies and generated files
+node_modules/
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+target/
+build/
+dist/
+coverage/
+.vercel/
+
+# Local editor and OS files
+.idea/
+.DS_Store
+Thumbs.db
+*.log
