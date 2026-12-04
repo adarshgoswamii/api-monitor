@@ -33,7 +33,7 @@ button:hover { background: #193f6b; }
 .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; align-items: start; }
 .endpoint { overflow-wrap: anywhere; }
 .endpoint header { display: flex; justify-content: space-between; align-items: start; gap: .55rem; }
-.status { padding: .2rem .5rem; border-radius: .25rem; background: #e7eef5; font-size: .8rem; color: #2f4b67; }
+.status { flex: none; white-space: nowrap; padding: .2rem .5rem; border-radius: .25rem; background: #e7eef5; font-size: .8rem; color: #2f4b67; }
 .status.available { color: #175542; background: #def0e6; }
 .status.failed, .failure { color: #852735; background: #f9e7ea; }
 .failure, .feedback { padding: .5rem .65rem; margin-block: .65rem; border-radius: .25rem; }
