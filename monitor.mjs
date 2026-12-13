@@ -2,12 +2,18 @@ import { DatabaseSync } from "node:sqlite";
 import { InputError, validateUrl } from "./probe.mjs";
 
 export const demoTargets = new Map([
+  ["outage", { label: "Outage and recovery", samples: [[503, 182], [503, 210], [200, 73]] }],
   ["catalog", { label: "Catalog API", samples: [[200, 44], [200, 61], [200, 55], [200, 72], [200, 48]] }],
   ["checkout", { label: "Checkout API", samples: [[200, 103], [200, 115], [503, 190], [200, 98], [200, 121]] }],
   ["search", { label: "Search API", samples: [[200, 79], [null, 1500], [200, 96], [200, 85], [200, 89]] }],
 ]);
 const historyLimit = 100;
 const endpointLimit = 12;
+
+export function p95(rows) {
+  const times = rows.map(row => row.latency_ms).sort((a, b) => a - b);
+  return times.length ? times[Math.ceil(times.length * 0.95) - 1] : null;
+}
 
 export class Monitor {
   #db;
@@ -41,6 +47,19 @@ export class Monitor {
     try {
       if (!this.#db.prepare("PRAGMA table_info(endpoints)").all().some(column => column.name === "paused")) {
         this.#db.exec("ALTER TABLE endpoints ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1))");
+      }
+      if (!this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='incidents'").get()) {
+        this.#db.exec(`
+          CREATE TABLE incidents (
+            id INTEGER PRIMARY KEY, endpoint_id INTEGER NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
+            opened_at INTEGER NOT NULL, resolved_at INTEGER, failures INTEGER NOT NULL, last_failure TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX one_active_incident ON incidents(endpoint_id) WHERE resolved_at IS NULL;
+          CREATE INDEX incident_history ON incidents(endpoint_id, id DESC);
+        `);
+        for (const row of this.#db.prepare("SELECT endpoint_id, checked_at, failure FROM checks ORDER BY id").all()) {
+          this.#recordOutcome(row.endpoint_id, row.checked_at, row.failure);
+        }
       }
       this.#db.exec("COMMIT");
     } catch (error) {
@@ -81,6 +100,24 @@ export class Monitor {
 
   history(id) {
     return this.#db.prepare("SELECT * FROM checks WHERE endpoint_id = ? ORDER BY id DESC").all(id);
+  }
+
+  incidents(id) {
+    return this.#db.prepare("SELECT * FROM incidents WHERE endpoint_id = ? ORDER BY id DESC").all(id);
+  }
+
+  #recordOutcome(id, time, failure) {
+    if (failure === null) {
+      this.#db.prepare("UPDATE incidents SET resolved_at = ? WHERE endpoint_id = ? AND resolved_at IS NULL").run(time, id);
+      return;
+    }
+    this.#db.prepare(`
+      INSERT INTO incidents (endpoint_id, opened_at, failures, last_failure) VALUES (?, ?, 1, ?)
+      ON CONFLICT(endpoint_id) WHERE resolved_at IS NULL
+      DO UPDATE SET failures = failures + 1, last_failure = excluded.last_failure
+    `).run(id, time, failure);
+    this.#db.prepare(`DELETE FROM incidents WHERE endpoint_id = ? AND id IN
+      (SELECT id FROM incidents WHERE endpoint_id = ? ORDER BY id DESC LIMIT -1 OFFSET 20)`).run(id, id);
   }
 
   setPaused(id, paused) {
@@ -130,6 +167,7 @@ export class Monitor {
         this.#db.prepare(
           "INSERT INTO checks (endpoint_id, checked_at, status, latency_ms, failure) VALUES (?, ?, ?, ?, ?)",
         ).run(id, now, result.status, result.latencyMs, result.failure);
+        this.#recordOutcome(id, now, result.failure);
         this.#db.prepare("UPDATE endpoints SET checks_run = checks_run + 1 WHERE id = ?").run(id);
         this.#db.prepare(`DELETE FROM checks WHERE endpoint_id = ? AND id IN
           (SELECT id FROM checks WHERE endpoint_id = ? ORDER BY id DESC LIMIT -1 OFFSET ?)`).run(id, id, historyLimit);

@@ -14,6 +14,15 @@ Open `http://127.0.0.1:3003/`. Register a sample scenario and refresh the dashbo
 
 The monitor runs one check at a time. Each endpoint is scheduled at most once a minute by default. Manual checks use a 15-second per-endpoint cooldown and a one-second global start interval. SQLite stores up to 100 results per endpoint. Removing an endpoint also removes its history. The dashboard supports up to 12 endpoints.
 
+## Try an incident
+
+Choose **Outage and recovery** and add the sample. Refresh after the first check to see an alert linking to the endpoint. The sample repeats two HTTP 503 responses followed by a success. The second failure updates the same incident. The success removes the alert and records the recovery time under **Incident history (UTC)**.
+
+- Alerts appear locally on refresh. No email or webhook is sent.
+- Pausing a schedule leaves an open incident in place. A successful manual or scheduled check resolves it.
+- SQLite retains the latest 20 incidents per endpoint across restarts. On upgrade, the monitor reconstructs incidents from retained checks, so an older outage may have an incomplete start time or count.
+- The p95 latency is the nearest-rank 95th percentile of up to 100 stored checks, including failures and timeouts. With fewer than 20 checks it equals the slowest result.
+
 ## Configuration and outbound requests
 
 | Setting | Default | Purpose |
@@ -39,6 +48,6 @@ Tests use mocked DNS and HTTP responses for SSRF, redirect, timeout and failure 
 CHROMIUM_PATH=/usr/bin/chromium node --test tests/browser.cjs
 ```
 
-The browser test covers scheduling, history, cooldown, pause and resume, deletion, responsive layout and rejection of unauthorized form submissions.
+The browser test covers dashboard alerts, incident history, scheduling, check history, cooldown, pause and resume, deletion, responsive layout and rejection of unauthorized form submissions.
 
 MIT. See [LICENSE](LICENSE).
