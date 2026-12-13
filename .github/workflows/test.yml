@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -12,3 +12,12 @@ jobs:
         with:
           node-version: '24'
       - run: node --test tests/*.test.mjs
+      - name: Exercise the sample dashboard in Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright@1.56.1
+          npx playwright install --with-deps chromium
+          MONITOR_DB=:memory: node server.mjs &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3003/ >/dev/null
+          node --test tests/browser.cjs

@@ -3,7 +3,7 @@ import { readFile, mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Monitor, demoTargets } from "./monitor.mjs";
+import { Monitor, demoTargets, p95 } from "./monitor.mjs";
 import { InputError, probeEndpoint } from "./probe.mjs";
 
 const port = Number(process.env.PORT ?? 3003);
@@ -73,6 +73,7 @@ function endpointCard(endpoint) {
       · ${endpoint.timeout_ms} ms timeout</p></div><span class="status ${status.toLowerCase()}">${status}</span></header>
     <dl class="metrics"><div><dt>Observed availability</dt><dd>${availability}</dd></div>
       <div><dt>Last latency</dt><dd>${latest ? `${latest.latency_ms} ms` : "—"}</dd></div>
+      <div><dt>p95 latency</dt><dd>${rows.length ? `${p95(rows)} ms` : "—"}</dd></div>
       <div><dt>Stored checks</dt><dd>${rows.length}</dd></div></dl>
     ${latest?.failure ? `<p class="failure">${html(latest.failure)}</p>` : ""}
     ${rows.length ? `<h4>Recent latency (UTC)</h4><ol class="chart">${chart}</ol>
@@ -80,6 +81,10 @@ function endpointCard(endpoint) {
       <caption class="visually-hidden">History for ${html(endpoint.name)}</caption>
       <thead><tr><th scope="col">Time</th><th scope="col">HTTP</th><th scope="col">Latency</th><th scope="col">Result</th></tr></thead>
       <tbody>${table}</tbody></table></div></details>` : '<p class="muted">Waiting for the first check.</p>'}
+    ${endpoint.incidents.length ? `<details><summary>Incident history (UTC)</summary>
+      <ol>${endpoint.incidents.map(item => `<li><strong>${time(item.opened_at)}</strong> ·
+        ${item.resolved_at === null ? "Open" : `Recovered ${time(item.resolved_at)}`} ·
+        Failed checks: ${item.failures} · ${html(item.last_failure)}</li>`).join("")}</ol></details>` : ""}
     <div class="controls">
       ${unavailable ? '<p class="muted">Live checks are disabled for this instance.</p>' : `
         ${form("check", '<button>Check now</button>', endpoint.id)}
@@ -92,7 +97,8 @@ function endpointCard(endpoint) {
 }
 
 function dashboard(message = "", error = false) {
-  const endpoints = monitor.endpoints();
+  const endpoints = monitor.endpoints().map(endpoint => ({ ...endpoint, incidents: monitor.incidents(endpoint.id) }));
+  const open = endpoints.filter(endpoint => endpoint.incidents[0]?.resolved_at === null);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Endpoint Monitor</title><meta name="description" content="Inspect endpoint availability and response times.">
@@ -103,6 +109,12 @@ function dashboard(message = "", error = false) {
       <p class="lede">Track HTTP outcomes, response time, and recent check history.</p>
       <p class="muted">Checks are scheduled every ${intervalMs / 1000}s per endpoint. Sample scenarios use simulated outcomes and latency.</p>
       ${message ? `<p class="feedback" role="${error ? "alert" : "status"}">${html(message)}</p>` : ""}
+      ${open.length ? `<section class="failure" aria-label="Open incidents">
+        <strong>Open incidents (${open.length})</strong>
+        <ul>${open.map(({ id, name, incidents: [incident] }) => `<li>
+          <a href="#endpoint-${id}">${html(name)}</a> since ${time(incident.opened_at)} ·
+          Failed checks: ${incident.failures} · ${html(incident.last_failure)}</li>`).join("")}</ul>
+        Refresh to see the latest results.</section>` : ""}
       ${registration(endpoints.length === 0 && hosts.size === 0)}
       <section aria-labelledby="endpoint-heading"><h2 id="endpoint-heading">Monitored endpoints</h2>
       ${endpoints.length ? `<div class="cards">${endpoints.map(endpointCard).join("")}</div>` :

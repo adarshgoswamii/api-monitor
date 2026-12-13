@@ -51,3 +51,4 @@ th, td { padding: .4rem; text-align: left; border-bottom: 1px solid var(--line);
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (max-width: 47rem) { .cards { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 32rem) { .fields label { width: 100%; } }
+.failure { overflow-wrap: anywhere; }
