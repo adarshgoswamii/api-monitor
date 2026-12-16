@@ -45,6 +45,18 @@ export class Monitor {
     // Preserve endpoint IDs and history when opening a database from the first prototype.
     this.#db.exec("BEGIN IMMEDIATE");
     try {
+      // Old dashboard forms retain endpoint IDs. Keep the highest allocated ID
+      // even after deletion, without rebuilding tables referenced by history.
+      this.#db.exec(`
+        CREATE TABLE IF NOT EXISTS endpoint_sequence (
+          singleton INTEGER PRIMARY KEY CHECK(singleton = 1), last_id INTEGER NOT NULL
+        );
+        INSERT OR IGNORE INTO endpoint_sequence SELECT 1, COALESCE(MAX(id), 0) FROM endpoints;
+        CREATE TRIGGER IF NOT EXISTS advance_endpoint_sequence AFTER INSERT ON endpoints
+        BEGIN
+          UPDATE endpoint_sequence SET last_id = MAX(last_id, NEW.id);
+        END;
+      `);
       if (!this.#db.prepare("PRAGMA table_info(endpoints)").all().some(column => column.name === "paused")) {
         this.#db.exec("ALTER TABLE endpoints ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1))");
       }
@@ -89,7 +101,8 @@ export class Monitor {
       throw new InputError("That endpoint is already registered.");
     }
     const result = this.#db.prepare(
-      "INSERT INTO endpoints (name, target, timeout_ms, mode) VALUES (?, ?, ?, ?)",
+      `INSERT INTO endpoints (id, name, target, timeout_ms, mode)
+       SELECT last_id + 1, ?, ?, ?, ? FROM endpoint_sequence`,
     ).run(title, target, timeoutMs, mode);
     return Number(result.lastInsertRowid);
   }

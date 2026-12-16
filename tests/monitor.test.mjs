@@ -126,9 +126,45 @@ test("upgrades the original database schema without changing stored checks", asy
     assert.equal(monitor.history(7)[0].latency_ms, 44);
     assert.equal(monitor.nextScheduled(60000), undefined);
     monitor.setPaused(7, true);
+    const next = monitor.register({ name: "Search", target: "search", timeoutMs: 600, mode: "sample" });
+    assert.ok(next > 7);
     assert.equal(monitor.endpoints()[0].paused, 1);
   } finally {
     monitor.close();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("stale dashboard actions cannot affect a replacement endpoint", async t => {
+  const monitor = new Monitor();
+  t.after(() => monitor.close());
+  const sample = { name: "Catalog", target: "catalog", timeoutMs: 1500, mode: "sample" };
+  const oldId = monitor.register(sample);
+  monitor.delete(oldId);
+  const replacement = monitor.register(sample);
+
+  assert.throws(() => monitor.setPaused(oldId, true), /not found/);
+  await assert.rejects(monitor.check(oldId), /not found/);
+  assert.throws(() => monitor.delete(oldId), /not found/);
+  assert.equal(monitor.endpoints()[0].id, replacement);
+  assert.equal(monitor.endpoints()[0].paused, 0);
+  assert.deepEqual(monitor.history(replacement), []);
+});
+
+test("endpoint IDs stay retired after reopening an empty database", t => {
+  const directory = mkdtempSync(join(tmpdir(), "api-monitor-"));
+  const path = join(directory, "history.sqlite");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const sample = { name: "Checkout", target: "checkout", timeoutMs: 600, mode: "sample" };
+  const first = new Monitor({ path });
+  const oldId = first.register(sample);
+  first.delete(oldId);
+  first.close();
+
+  const reopened = new Monitor({ path });
+  try {
+    assert.ok(reopened.register(sample) > oldId);
+  } finally {
+    reopened.close();
   }
 });
