@@ -140,6 +140,8 @@ export class Monitor {
   }
 
   nextScheduled(intervalMs) {
+    // A clock correction can leave the latest stored check in the future.
+    const now = this.#now();
     return this.#db.prepare(`
       SELECT id FROM (
         SELECT e.id, (
@@ -147,9 +149,9 @@ export class Monitor {
         ) AS last_check
         FROM endpoints e WHERE e.paused = 0 AND (e.mode = 'sample' OR ?)
       )
-      WHERE last_check IS NULL OR last_check <= ?
+      WHERE last_check IS NULL OR last_check <= ? OR last_check > ?
       ORDER BY last_check, id LIMIT 1
-    `).get(Number(Boolean(this.#probe)), this.#now() - intervalMs)?.id;
+    `).get(Number(Boolean(this.#probe)), now - intervalMs, now)?.id;
   }
 
   async check(id, { intervalMs = 15000 } = {}) {
@@ -158,8 +160,8 @@ export class Monitor {
     if (endpoint.mode === "live" && !this.#probe) throw new InputError("Live probes are disabled.");
     const now = this.#now();
     const last = this.#db.prepare("SELECT checked_at FROM checks WHERE endpoint_id = ? ORDER BY id DESC LIMIT 1").get(id);
-    if (this.#active || now - this.#lastStart < 1000) throw new InputError("A recent check is still being processed. Try again shortly.");
-    if (last && now - last.checked_at < intervalMs) {
+    if (this.#active || (now >= this.#lastStart && now - this.#lastStart < 1000)) throw new InputError("A recent check is still being processed. Try again shortly.");
+    if (last && now >= last.checked_at && now - last.checked_at < intervalMs) {
       throw new InputError(`The next check is available in ${Math.ceil((intervalMs - now + last.checked_at) / 1000)}s.`);
     }
     this.#active = true;

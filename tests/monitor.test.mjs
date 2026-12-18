@@ -168,3 +168,33 @@ test("endpoint IDs stay retired after reopening an empty database", t => {
     reopened.close();
   }
 });
+
+test("a backward clock correction does not stall scheduled checks", async t => {
+  let now = 3600000;
+  const monitor = new Monitor({ now: () => now });
+  t.after(() => monitor.close());
+  const id = monitor.register({ name: "Catalog", target: "catalog", timeoutMs: 500, mode: "sample" });
+  await monitor.check(id);
+  now -= 1800000;
+  assert.equal(monitor.nextScheduled(60000), id);
+  await monitor.check(id, { intervalMs: 60000 });
+  assert.equal(monitor.nextScheduled(60000), undefined);
+  await assert.rejects(monitor.check(id), /recent check/);
+  now += 59999;
+  await assert.rejects(monitor.check(id, { intervalMs: 60000 }), /next check/);
+  now++;
+  assert.equal(monitor.nextScheduled(60000), id);
+});
+
+test("manual checks recover after a clock correction", async t => {
+  let now = 90000;
+  const monitor = new Monitor({ now: () => now });
+  t.after(() => monitor.close());
+  const id = monitor.register({ name: "Search", target: "search", timeoutMs: 500, mode: "sample" });
+  await monitor.check(id);
+  now = 10000;
+  await monitor.check(id);
+  now += 1000;
+  await assert.rejects(monitor.check(id), /next check/);
+  assert.equal(monitor.history(id).length, 2);
+});
