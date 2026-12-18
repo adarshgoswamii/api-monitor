@@ -60,3 +60,29 @@ test("p95 uses nearest rank including timeout durations", () => {
   assert.equal(p95(rows), 19);
   assert.equal(p95([{ latency_ms: 500, failure: "timeout" }]), 500);
 });
+
+test("a failed incident write rolls back the check and leaves the sample retryable", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "incident-"));
+  const path = join(dir, "db");
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  const db = new DatabaseSync(path);
+  t.after(() => {
+    db.close();
+    monitor.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const id = monitor.register(sample);
+  db.exec(`CREATE TRIGGER fail_incident BEFORE INSERT ON incidents
+           BEGIN SELECT RAISE(ABORT, 'incident unavailable'); END;`);
+  await assert.rejects(monitor.check(id), /incident unavailable/);
+  assert.deepEqual(monitor.history(id), []);
+  assert.deepEqual(monitor.incidents(id), []);
+  assert.equal(monitor.endpoints()[0].checks_run, 0);
+
+  db.exec("DROP TRIGGER fail_incident");
+  now += 15000;
+  assert.equal((await monitor.check(id)).latencyMs, 182);
+  assert.equal(monitor.history(id).length, 1);
+  assert.equal(monitor.incidents(id)[0].failures, 1);
+});
