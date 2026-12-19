@@ -74,7 +74,7 @@ function endpointCard(endpoint) {
     <dl class="metrics"><div><dt>Observed availability</dt><dd>${availability}</dd></div>
       <div><dt>Last latency</dt><dd>${latest ? `${latest.latency_ms} ms` : "—"}</dd></div>
       <div><dt>p95 latency</dt><dd>${rows.length ? `${p95(rows)} ms` : "—"}</dd></div>
-      <div><dt>Stored checks</dt><dd>${rows.length}</dd></div></dl>
+      <div><dt>Successful / stored checks</dt><dd>${successes} / ${rows.length}</dd></div></dl>
     ${latest?.failure ? `<p class="failure">${html(latest.failure)}</p>` : ""}
     ${rows.length ? `<h4>Recent latency (UTC)</h4><ol class="chart">${chart}</ol>
       <details><summary>Check history</summary><div class="table-scroll"><table>
