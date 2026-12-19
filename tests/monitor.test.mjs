@@ -198,3 +198,23 @@ test("manual checks recover after a clock correction", async t => {
   await assert.rejects(monitor.check(id), /next check/);
   assert.equal(monitor.history(id).length, 2);
 });
+
+test("a pending probe blocks overlapping checks and deletion, then releases on rejection", async t => {
+  let now = 0;
+  const pending = Promise.withResolvers();
+  const monitor = new Monitor({
+    now: () => now, allowedHosts: new Set(["status.example.com"]), probe: () => pending.promise,
+  });
+  t.after(() => monitor.close());
+  const live = monitor.register({ name: "Live", mode: "live", target: "https://status.example.com/", timeoutMs: 5000 });
+  const sample = monitor.register({ name: "Catalog", mode: "sample", target: "catalog", timeoutMs: 500 });
+  const running = monitor.check(live);
+  now += 2000; // Beyond the start cooldown, while the first probe is still pending.
+  await assert.rejects(monitor.check(sample), /still being processed/);
+  assert.throws(() => monitor.delete(live), /current check/);
+  pending.reject(new Error("transport stopped"));
+  await assert.rejects(running, /transport stopped/);
+  assert.deepEqual(monitor.history(live), []);
+  assert.equal((await monitor.check(sample)).status, 200);
+  monitor.delete(live);
+});
