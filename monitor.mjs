@@ -139,25 +139,37 @@ export class Monitor {
     }
   }
 
+  canCheck(endpoint) {
+    if (endpoint.mode === "sample") return true;
+    if (!this.#probe) return false;
+    try {
+      validateUrl(endpoint.target, this.#allowed);
+      return true;
+    } catch (error) {
+      if (error instanceof InputError) return false;
+      throw error;
+    }
+  }
+
   nextScheduled(intervalMs) {
     // A clock correction can leave the latest stored check in the future.
     const now = this.#now();
     return this.#db.prepare(`
-      SELECT id FROM (
-        SELECT e.id, (
+      SELECT id, mode, target FROM (
+        SELECT e.id, e.mode, e.target, (
           SELECT c.checked_at FROM checks c WHERE c.endpoint_id = e.id ORDER BY c.id DESC LIMIT 1
         ) AS last_check
-        FROM endpoints e WHERE e.paused = 0 AND (e.mode = 'sample' OR ?)
+        FROM endpoints e WHERE e.paused = 0
       )
       WHERE last_check IS NULL OR last_check <= ? OR last_check > ?
-      ORDER BY last_check, id LIMIT 1
-    `).get(Number(Boolean(this.#probe)), now - intervalMs, now)?.id;
+      ORDER BY last_check, id
+    `).all(now - intervalMs, now).find(endpoint => this.canCheck(endpoint))?.id;
   }
 
   async check(id, { intervalMs = 15000 } = {}) {
     const endpoint = this.#db.prepare("SELECT * FROM endpoints WHERE id = ?").get(id);
     if (!endpoint) throw new InputError("Endpoint not found.");
-    if (endpoint.mode === "live" && !this.#probe) throw new InputError("Live probes are disabled.");
+    if (!this.canCheck(endpoint)) throw new InputError("Live probes are disabled.");
     const now = this.#now();
     const last = this.#db.prepare("SELECT checked_at FROM checks WHERE endpoint_id = ? ORDER BY id DESC LIMIT 1").get(id);
     if (this.#active || (now >= this.#lastStart && now - this.#lastStart < 1000)) throw new InputError("A recent check is still being processed. Try again shortly.");

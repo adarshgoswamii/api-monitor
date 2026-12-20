@@ -58,7 +58,7 @@ function endpointCard(endpoint) {
   const successes = rows.filter(row => row.failure === null).length;
   const availability = rows.length ? `${(successes / rows.length * 100).toFixed(1)}%` : "—";
   const scale = Math.max(1, ...rows.slice(0, 6).map(row => row.latency_ms));
-  const unavailable = endpoint.mode === "live" && !hosts.size;
+  const unavailable = !monitor.canCheck(endpoint);
   const status = unavailable ? "Disabled" : endpoint.paused ? "Paused" :
     latest ? (latest.failure ? "Failed" : "Available") : "Waiting";
   const chart = rows.slice(0, 6).map(row => `
@@ -86,7 +86,7 @@ function endpointCard(endpoint) {
         ${item.resolved_at === null ? "Open" : `Recovered ${time(item.resolved_at)}`} ·
         Failed checks: ${item.failures} · ${html(item.last_failure)}</li>`).join("")}</ol></details>` : ""}
     <div class="controls">
-      ${unavailable ? '<p class="muted">Live checks are disabled for this instance.</p>' : `
+      ${unavailable ? '<p class="muted">Live checks are disabled for this endpoint.</p>' : `
         ${form("check", '<button>Check now</button>', endpoint.id)}
         ${form(endpoint.paused ? "resume" : "pause",
           `<button class="secondary">${endpoint.paused ? "Resume schedule" : "Pause schedule"}</button>`, endpoint.id)}

@@ -218,3 +218,19 @@ test("a pending probe blocks overlapping checks and deletion, then releases on r
   assert.equal((await monitor.check(sample)).status, 200);
   monitor.delete(live);
 });
+
+test("removing one allowed host skips it without recording a false outage", async t => {
+  const allowedHosts = new Set(["one.example.com", "two.example.com"]);
+  const monitor = new Monitor({ allowedHosts, probe: () => assert.fail("unexpected probe") });
+  t.after(() => monitor.close());
+  const register = name => monitor.register({ name, mode: "live", timeoutMs: 500,
+    target: "https://" + name + ".example.com/" });
+  const first = register("one");
+  const second = register("two");
+  allowedHosts.delete("one.example.com");
+  assert.equal(monitor.nextScheduled(60000), second);
+  await assert.rejects(monitor.check(first), /disabled/);
+  assert.deepEqual(monitor.incidents(first), []);
+  allowedHosts.add("one.example.com");
+  assert.equal(monitor.nextScheduled(60000), first);
+});
