@@ -3,7 +3,7 @@ import { readFile, mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Monitor, demoTargets, p95 } from "./monitor.mjs";
+import { Monitor, demoTargets, p95, recoveryTime } from "./monitor.mjs";
 import { InputError, probeEndpoint } from "./probe.mjs";
 
 const port = Number(process.env.PORT ?? 3003);
@@ -83,7 +83,7 @@ function endpointCard(endpoint) {
       <tbody>${table}</tbody></table></div></details>` : '<p class="muted">Waiting for the first check.</p>'}
     ${endpoint.incidents.length ? `<details><summary>Incident history (UTC)</summary>
       <ol>${endpoint.incidents.map(item => `<li><strong>${time(item.opened_at)}</strong> ·
-        ${item.resolved_at === null ? "Open" : `Recovered ${time(item.resolved_at)}`} ·
+        ${item.resolved_at === null ? "Open" : `Recovered ${time(item.resolved_at)} · Observed duration ${recoveryTime(item)}`} ·
         Failed checks: ${item.failures} · ${html(item.last_failure)}</li>`).join("")}</ol></details>` : ""}
     <div class="controls">
       ${unavailable ? '<p class="muted">Live checks are disabled for this endpoint.</p>' : `

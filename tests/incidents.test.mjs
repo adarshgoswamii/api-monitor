@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Monitor, p95 } from "../monitor.mjs";
+import { Monitor, p95, recoveryTime } from "../monitor.mjs";
 
 const sample = { name: "Test", target: "outage", mode: "sample", timeoutMs: 500 };
 
@@ -85,4 +85,13 @@ test("a failed incident write rolls back the check and leaves the sample retryab
   assert.equal((await monitor.check(id)).latencyMs, 182);
   assert.equal(monitor.history(id).length, 1);
   assert.equal(monitor.incidents(id)[0].failures, 1);
+});
+
+test("observed recovery duration handles subsecond checks and clock resets", () => {
+  const duration = resolved_at => recoveryTime({ opened_at: 1000, resolved_at });
+  assert.equal(duration(null), "unknown");
+  assert.equal(duration(500), "unknown");
+  assert.equal(duration(1200), "under 1s");
+  assert.equal(duration(61000), "1m");
+  assert.equal(duration(3662000), "1h 1m 1s");
 });

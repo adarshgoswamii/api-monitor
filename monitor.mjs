@@ -220,3 +220,12 @@ export class Monitor {
     this.#db.close();
   }
 }
+
+// Checks bound the observed incident window. A clock reset can invert timestamps.
+export function recoveryTime({ opened_at, resolved_at }) {
+  if (resolved_at === null || resolved_at < opened_at) return "unknown";
+  const seconds = Math.floor((resolved_at - opened_at) / 1000);
+  if (!seconds) return "under 1s";
+  return [Math.floor(seconds / 3600) + "h", Math.floor(seconds / 60) % 60 + "m",
+    seconds % 60 + "s"].filter(part => !part.startsWith("0")).join(" ");
+}
