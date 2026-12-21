@@ -57,3 +57,18 @@ MIT. See [LICENSE](LICENSE).
 Run `node report.mjs > status.json` with Node.js 24 against an initialized, file-backed database. Set `MONITOR_DB` to the same file as the server. This read-only command performs no network checks and omits names, URLs and failure messages.
 
 Each endpoint includes its ID, mode, pause flag (0 or 1), retained and successful check counts, and the open incident start in Unix milliseconds or null. Zero retained checks means availability is unknown. The command exits with status 1 if the database cannot be read.
+
+### Check an availability objective
+
+To see whether an endpoint has recovered recently while retaining its broader history, compare two snapshots from the same initialized database:
+
+```sh
+node report.mjs --slo 99.9
+node report.mjs --slo 95 --last 20
+```
+
+Each endpoint keeps its full retained counts and gains an `slo` object for the most recent requested checks, in insertion order. The default is 100 checks. If fewer exist, the calculation uses only actual observations. Sample and live endpoints are reported separately. Manual checks count, paused endpoints retain their last observations, and missing checks do not count as successes or failures. Inspect `samples`, `earliest_ms` and `latest_ms` (Unix milliseconds) for sparse or stale data.
+
+At 95% over 20 checks, one failure meets the target with zero remaining failures. Two failures give `status: "breached"` and `remaining_failures: -1`. The allowance is the number of whole failures permitted in this observed window, rounded down before comparing. With no samples, status is `unknown` and percentages for observed availability and budget counts are null. With at most 100 retained checks, a 99.9% target permits no failures. This sample-based measure cannot establish monthly uptime or predict how many future failures are safe as the window rolls.
+
+Targets accept 0.01 through 100 percent with at most two decimal places. The optional check count accepts integers 1–100. Invalid arguments exit with code 2. A readable report exits successfully even when an objective is breached, so automated consumers should check each `slo.status`.

@@ -32,3 +32,65 @@ test("report reads existing history without creating missing databases or leakin
     monitor.close();
   }
 });
+
+function temporaryReport(t) {
+  const dir = mkdtempSync(join(tmpdir(), "slo-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "history.sqlite");
+  const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL("../report.mjs", import.meta.url)), ...args],
+    { encoding: "utf8", env: { ...process.env, MONITOR_DB: path } });
+  return { path, run };
+}
+
+test("SLO windows are per endpoint, preserve retained counts and include failures after recovery", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  for (const target of ["checkout", "catalog", "outage"]) {
+    monitor.register({ target, mode: "sample", name: "Private", timeoutMs: 500 });
+  }
+  for (const id of [1, 1, 1, 2, 1, 1]) {
+    now += 20000;
+    await monitor.check(id);
+  }
+  monitor.setPaused(1, true);
+  const snapshot = run("--slo", "80.00", "--last", "5");
+  assert.equal(snapshot.status, 0);
+  assert.doesNotMatch(snapshot.stdout, /Private|checkout|503/);
+  const [checkout, catalog, unknown] = JSON.parse(snapshot.stdout).endpoints;
+  assert.equal(checkout.open_since_ms, null);
+  assert.equal(checkout.paused, 1);
+  assert.deepEqual(checkout.slo, {
+    target_percent: 80, last_checks: 5, samples: 5, earliest_ms: 20000, latest_ms: 120000,
+    failures: 1, observed_percent: 80, allowed_failures: 1, remaining_failures: 0, status: "met",
+  });
+  assert.equal(catalog.slo.samples, 1);
+  assert.equal(catalog.slo.observed_percent, 100);
+  assert.equal(catalog.slo.earliest_ms, 80000);
+  assert.equal(unknown.slo.status, "unknown");
+  for (const key of ["observed_percent", "earliest_ms", "latest_ms", "allowed_failures", "remaining_failures"]) {
+    assert.equal(unknown.slo[key], null);
+  }
+  const stricter = JSON.parse(run("--slo", "80.01").stdout).endpoints[0].slo;
+  assert.equal(stricter.status, "breached");
+  assert.equal(stricter.remaining_failures, -1);
+  const recent = JSON.parse(run("--slo", "100", "--last", "2").stdout).endpoints[0];
+  assert.equal(recent.retained, 5);
+  assert.equal(recent.successful, 4);
+  assert.equal(recent.slo.samples, 2);
+  assert.equal(recent.slo.earliest_ms, 100000);
+  assert.equal(recent.slo.status, "met");
+});
+
+test("malformed SLO settings fail before opening a database", t => {
+  const { run, path } = temporaryReport(t);
+  for (const args of [["--slo"], ["--slo", "0"], ["--slo", "100.01"], ["--slo", "99.999"],
+    ["--slo", "99", "--last", "0"], ["--slo", "99", "--last", "101"], ["--last", "4"]]) {
+    const result = run(...args);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /Usage:/);
+    assert.equal(result.stdout, "");
+  }
+  assert.equal(existsSync(path), false);
+});
