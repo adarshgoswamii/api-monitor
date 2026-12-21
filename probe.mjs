@@ -16,6 +16,12 @@ const globalIPv6 = new BlockList();
 globalIPv6.addSubnet("2000::", 3, "ipv6");
 const dnsName = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const redirects = new Set([301, 302, 303, 307, 308]);
+// Try alternate vetted DNS answers only for transport-level connection failures.
+// An HTTP response (even 5xx) or a certificate failure is still a meaningful result.
+const retryableConnectionErrors = new Set([
+  "ECONNREFUSED", "ECONNRESET", "ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT", "EADDRNOTAVAIL", "EPIPE",
+]);
+const maxAddressesPerHop = 3;
 
 export class InputError extends Error {}
 
@@ -75,6 +81,29 @@ function abortable(operation, signal) {
   });
 }
 
+async function readWithFailover(url, addresses, signal, timeoutMs, start, send) {
+  const unique = new Map(addresses.map(record => [record.address, record]));
+  const candidates = [...unique.values()].slice(0, maxAddressesPerHop);
+  for (let index = 0; index < candidates.length; index++) {
+    signal.throwIfAborted();
+    const remaining = candidates.length - index;
+    // Reserve part of the shared deadline for another DNS answer if this one stalls.
+    // The last attempt receives the remainder; redirects never reset the deadline.
+    const attemptTimeout = remaining > 1
+      ? AbortSignal.timeout(Math.max(1, Math.floor((timeoutMs - (performance.now() - start)) / remaining)))
+      : null;
+    const attemptSignal = attemptTimeout ? AbortSignal.any([signal, attemptTimeout]) : signal;
+    try {
+      return await abortable(send(url, candidates[index], attemptSignal), attemptSignal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (remaining === 1 || (!attemptTimeout?.aborted && !retryableConnectionErrors.has(error?.code))) {
+        throw error;
+      }
+    }
+  }
+}
+
 export async function probeEndpoint(value, {
   allowedHosts, timeoutMs, resolve = resolvePublic, send = readStatus,
 }) {
@@ -91,7 +120,7 @@ export async function probeEndpoint(value, {
         failure = "DNS returned a restricted address.";
         break;
       }
-      const response = await abortable(send(url, addresses[0], signal), signal);
+      const response = await readWithFailover(url, addresses, signal, timeoutMs, start, send);
       if (redirects.has(response.status) && response.location) {
         if (hop === 3) {
           failure = "Redirect limit reached.";
