@@ -51,3 +51,9 @@ CHROMIUM_PATH=/usr/bin/chromium node --test tests/browser.cjs
 The browser test covers dashboard alerts, incident history, scheduling, check history, cooldown, pause and resume, deletion, responsive layout and rejection of unauthorized form submissions.
 
 MIT. See [LICENSE](LICENSE).
+
+## Export a local status snapshot
+
+Run `node report.mjs > status.json` with Node.js 24 against an initialized, file-backed database. Set `MONITOR_DB` to the same file as the server. This read-only command performs no network checks and omits names, URLs and failure messages.
+
+Each endpoint includes its ID, mode, pause flag (0 or 1), retained and successful check counts, and the open incident start in Unix milliseconds or null. Zero retained checks means availability is unknown. The command exits with status 1 if the database cannot be read.
