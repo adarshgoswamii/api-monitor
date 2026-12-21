@@ -103,3 +103,93 @@ test("reports HTTP failures and hides transport internals", async () => {
   });
   assert.equal(transport.failure, "DNS, connection, or TLS failure.");
 });
+
+const alternateRecords = [
+  ...records,
+  { address: "93.184.216.35", family: 4 },
+  { address: "93.184.216.36", family: 4 },
+];
+const alternates = { ...options, resolve: async () => alternateRecords };
+
+test("falls back to a vetted alternate when the first connection is unreachable", async () => {
+  const attempts = [];
+  const result = await probeEndpoint(url, {
+    ...alternates,
+    send: async (target, address) => {
+      assert.equal(target.hostname, "status.example.com");
+      attempts.push(address.address);
+      if (attempts.length === 1) throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+      return { status: 204 };
+    },
+  });
+  assert.equal(result.failure, null);
+  assert.equal(result.status, 204);
+  assert.deepEqual(attempts, ["93.184.216.34", "93.184.216.35"]);
+});
+
+test("does not retry an HTTP error or a certificate verification failure", async () => {
+  for (const send of [
+    async () => ({ status: 503 }),
+    async () => { throw Object.assign(new Error("certificate expired"), { code: "CERT_HAS_EXPIRED" }); },
+  ]) {
+    let attempts = 0;
+    const result = await probeEndpoint(url, {
+      ...alternates, send: (...args) => { attempts++; return send(...args); },
+    });
+    assert.equal(attempts, 1);
+    assert.notEqual(result.failure, null);
+  }
+});
+
+test("bounds retries and ignores duplicate DNS answers", async () => {
+  const attempts = [];
+  const result = await probeEndpoint(url, {
+    ...options,
+    resolve: async () => [...records, ...alternateRecords, { address: "93.184.216.37", family: 4 }],
+    send: async (_target, address) => {
+      attempts.push(address.address);
+      throw Object.assign(new Error("no route"), { code: "ENETUNREACH" });
+    },
+  });
+  assert.equal(result.failure, "DNS, connection, or TLS failure.");
+  assert.deepEqual(attempts, alternateRecords.map(record => record.address));
+});
+
+test("gives alternate addresses a chance when the first connect stalls", async () => {
+  const keepAlive = setTimeout(() => {}, 1000);
+  const signals = [];
+  try {
+    const result = await probeEndpoint(url, {
+      ...alternates, timeoutMs: 300,
+      send: async (_target, _address, signal) => {
+        signals.push(signal);
+        if (signals.length === 1) return new Promise(() => {});
+        return { status: 200 };
+      },
+    });
+    assert.equal(result.failure, null);
+    assert.equal(signals.length, 2);
+    assert.equal(signals[0].aborted, true);
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
+
+test("a failing set of alternate connections never gets a fresh global timeout", async () => {
+  const keepAlive = setTimeout(() => {}, 1000);
+  const signals = [];
+  try {
+    const result = await probeEndpoint(url, {
+      ...alternates, timeoutMs: 90,
+      send: async (_target, _address, signal) => {
+        signals.push(signal);
+        return new Promise(() => {});
+      },
+    });
+    assert.equal(result.failure, "Request timed out.");
+    assert.ok(signals.length >= 1 && signals.length <= 3);
+    assert.ok(signals.every(signal => signal.aborted));
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
