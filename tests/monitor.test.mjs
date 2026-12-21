@@ -234,3 +234,26 @@ test("removing one allowed host skips it without recording a false outage", asyn
   allowedHosts.add("one.example.com");
   assert.equal(monitor.nextScheduled(60000), first);
 });
+
+test("history pruning is per endpoint and preserves an older open incident", async t => {
+  let now = 0;
+  const monitor = new Monitor({ now: () => now });
+  t.after(() => monitor.close());
+  const register = target => monitor.register({ target, mode: "sample", name: target, timeoutMs: 500 });
+  const quiet = register("outage");
+  const busy = register("catalog");
+  await monitor.check(quiet);
+  for (let i = 1; i <= 105; i++) {
+    now += 15000;
+    await monitor.check(busy);
+  }
+  const retained = monitor.history(busy);
+  assert.equal(retained.length, 100);
+  assert.equal(retained[0].checked_at, now);
+  assert.equal(retained.at(-1).checked_at, 6 * 15000);
+  assert.equal(monitor.history(quiet)[0].status, 503);
+  assert.equal(monitor.incidents(quiet)[0].resolved_at, null);
+  monitor.delete(busy);
+  assert.equal(monitor.history(quiet).length, 1);
+  assert.equal(monitor.incidents(quiet)[0].failures, 1);
+});
