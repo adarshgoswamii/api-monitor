@@ -94,3 +94,38 @@ test("malformed SLO settings fail before opening a database", t => {
   }
   assert.equal(existsSync(path), false);
 });
+
+test("freshness distinguishes stale, missing and future checks across clock corrections", async t => {
+  const { path, run } = temporaryReport(t);
+  const reference = Date.now();
+  let now = reference + 3600000;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  for (const target of ["checkout", "catalog", "outage", "search"]) {
+    monitor.register({ target, mode: "sample", name: target, timeoutMs: 500 });
+  }
+  await monitor.check(1);
+  now += 20000;
+  await monitor.check(2);
+  now = reference - 3600000;
+  await monitor.check(1);
+  monitor.setPaused(1, true);
+  now = reference;
+  await monitor.check(3);
+  const result = run("--slo", "95", "--max-age", "300");
+  assert.equal(result.status, 0);
+  const rows = JSON.parse(result.stdout).endpoints;
+  assert.deepEqual(rows.map(row => row.freshness.status), ["stale", "clock_skew", "fresh", "unknown"]);
+  assert.ok(rows[0].freshness.age_ms >= 3600000);
+  assert.equal(rows[0].slo.status, "met");
+  assert.equal(rows[1].freshness.age_ms, null);
+  assert.equal(rows[2].slo.status, "breached");
+  assert.equal(rows[3].freshness.age_ms, null);
+});
+
+test("max age requires one safe positive integer in seconds", t => {
+  const { run } = temporaryReport(t);
+  for (const args of [[], ["0"], ["1.5"], ["-1"], ["9007199254740991"], ["1", "--max-age", "2"]]) {
+    assert.equal(run("--max-age", ...args).status, 2);
+  }
+});

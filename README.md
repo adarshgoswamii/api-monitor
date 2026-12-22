@@ -72,3 +72,9 @@ Each endpoint keeps its full retained counts and gains an `slo` object for the m
 At 95% over 20 checks, one failure meets the target with zero remaining failures. Two failures give `status: "breached"` and `remaining_failures: -1`. The allowance is the number of whole failures permitted in this observed window, rounded down before comparing. With no samples, status is `unknown` and percentages for observed availability and budget counts are null. With at most 100 retained checks, a 99.9% target permits no failures. This sample-based measure cannot establish monthly uptime or predict how many future failures are safe as the window rolls.
 
 Targets accept 0.01 through 100 percent with at most two decimal places. The optional check count accepts integers 1–100. Invalid arguments exit with code 2. A readable report exits successfully even when an objective is breached, so automated consumers should check each `slo.status`.
+
+### Detect stale observations
+
+A healthy last check can hide a stopped scheduler. Run `node report.mjs --max-age 180 --slo 95 --last 20` to flag data older than three minutes separately from availability. Choose a positive whole number of seconds that allows for check intervals and scheduling delays.
+
+Each endpoint gains `freshness.status` and `freshness.age_ms`. The latest inserted check's start time determines age, including manual checks. At the threshold the check is still `fresh`. Older data is `stale`. Missing checks produce `unknown` and future timestamps produce `clock_skew`, both with null age. A failed check can be fresh. Inspect `paused` before alerting on a stale endpoint.

@@ -2,7 +2,24 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--slo PERCENT [--last CHECKS]]";
+const usage = "Usage: node report.mjs [--max-age SECONDS] [--slo PERCENT [--last CHECKS]]";
+
+function parseMaxAge() {
+  const index = args.indexOf("--max-age");
+  if (index < 0) return null;
+  const [, seconds] = args.splice(index, 2);
+  if (!/^[1-9]\d*$/.test(seconds) || !Number.isSafeInteger(Number(seconds) * 1000)) {
+    throw new Error(usage);
+  }
+  return Number(seconds) * 1000;
+}
+
+function freshness(start, now, limit) {
+  if (start === null) return { status: "unknown", age_ms: null };
+  if (start > now) return { status: "clock_skew", age_ms: null };
+  const age = now - start;
+  return { status: age > limit ? "stale" : "fresh", age_ms: age };
+}
 
 function parseObjective() {
   if (!args.length) return null;
@@ -35,9 +52,10 @@ function budget(row, objective) {
 const path = process.env.MONITOR_DB ?? fileURLToPath(new URL("./data/monitor.sqlite", import.meta.url));
 let db;
 try {
+  const maxAgeMs = parseMaxAge();
   const objective = parseObjective();
   db = new DatabaseSync(path, { readOnly: true });
-  const endpoints = db.prepare(`
+  const rows = db.prepare(`
     WITH ranked AS (
       SELECT endpoint_id, id, failure, checked_at,
              ROW_NUMBER() OVER (PARTITION BY endpoint_id ORDER BY id DESC) AS position
@@ -49,11 +67,16 @@ try {
             AND resolved_at IS NULL) AS open_since_ms,
            COUNT(c.id) FILTER (WHERE position <= $limit) AS samples,
            COUNT(c.id) FILTER (WHERE position <= $limit AND failure IS NULL) AS successes,
+           MAX(checked_at) FILTER (WHERE position = 1) AS last_start,
            MIN(checked_at) FILTER (WHERE position <= $limit) AS earliest_ms,
            MAX(checked_at) FILTER (WHERE position <= $limit) AS latest_ms
     FROM endpoints e LEFT JOIN ranked c ON c.endpoint_id = e.id
     GROUP BY e.id ORDER BY e.id
-  `).all({ $limit: objective?.last ?? 100 }).map(({ samples, successes, earliest_ms, latest_ms, ...row }) => {
+  `).all({ $limit: objective?.last ?? 100 });
+  // Use one observation time and insertion order, even after a backward clock correction.
+  const now = Date.now();
+  const endpoints = rows.map(({ last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+    if (maxAgeMs !== null) row.freshness = freshness(last_start, now, maxAgeMs);
     if (objective) row.slo = budget({ samples, successes, earliest_ms, latest_ms }, objective);
     return row;
   });
