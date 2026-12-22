@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--max-age SECONDS] [--slo PERCENT [--last CHECKS]]";
+const usage = "Usage: node report.mjs [--fail-on-incident] [--max-age SECONDS] [--slo PERCENT [--last CHECKS]]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -52,6 +52,8 @@ function budget(row, objective) {
 const path = process.env.MONITOR_DB ?? fileURLToPath(new URL("./data/monitor.sqlite", import.meta.url));
 let db;
 try {
+  const incidentFlag = args.indexOf("--fail-on-incident");
+  if (incidentFlag >= 0) args.splice(incidentFlag, 1);
   const maxAgeMs = parseMaxAge();
   const objective = parseObjective();
   db = new DatabaseSync(path, { readOnly: true });
@@ -81,6 +83,10 @@ try {
     return row;
   });
   console.log(JSON.stringify({ endpoints }));
+  // Keep stdout usable for diagnostics while distinguishing outages from CLI errors.
+  if (incidentFlag >= 0 && endpoints.some(row => row.open_since_ms !== null)) {
+    process.exitCode = 3;
+  }
 } catch (error) {
   const invalid = error.message === usage;
   console.error(invalid ? usage : "Cannot read monitor history. Check MONITOR_DB and initialize the database with server.mjs.");

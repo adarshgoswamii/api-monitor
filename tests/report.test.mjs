@@ -129,3 +129,30 @@ test("max age requires one safe positive integer in seconds", t => {
     assert.equal(run("--max-age", ...args).status, 2);
   }
 });
+
+test("incident exit status preserves JSON and clears after recovery even if the SLO still fails", async t => {
+  const { path, run } = temporaryReport(t);
+  const flag = "--fail-on-incident";
+  assert.equal(run(flag, flag).status, 2);
+  assert.equal(run(flag).status, 1);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  const id = monitor.register({ target: "outage", mode: "sample", name: "Demo", timeoutMs: 500 });
+  assert.equal(run(flag).status, 0);
+  await monitor.check(id);
+  monitor.setPaused(id, true);
+  const normal = run();
+  assert.equal(normal.status, 0);
+  const alert = run(flag);
+  assert.equal(alert.status, 3);
+  assert.equal(alert.stdout, normal.stdout);
+  assert.equal(JSON.parse(alert.stdout).endpoints[0].open_since_ms, 0);
+  now += 20000;
+  await monitor.check(id);
+  now += 20000;
+  await monitor.check(id);
+  const recovery = run("--slo", "100", flag);
+  assert.equal(recovery.status, 0);
+  assert.equal(JSON.parse(recovery.stdout).endpoints[0].slo.status, "breached");
+});
