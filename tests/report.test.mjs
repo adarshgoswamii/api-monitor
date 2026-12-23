@@ -156,3 +156,24 @@ test("incident exit status preserves JSON and clears after recovery even if the 
   assert.equal(recovery.status, 0);
   assert.equal(JSON.parse(recovery.stdout).endpoints[0].slo.status, "breached");
 });
+
+test("latency ranks include timeouts, isolate endpoints and respect the SLO window", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  for (const target of ["search", "catalog"]) {
+    monitor.register({ target, mode: "sample", name: target, timeoutMs: 500 });
+  }
+  for (let i = 0; i < 5; i++) {
+    await monitor.check(1);
+    now += 15000;
+  }
+  const [search, catalog] = JSON.parse(run("--latency").stdout).endpoints;
+  assert.deepEqual(search.latency, { samples: 5, p50_ms: 89, p95_ms: 500, max_ms: 500 });
+  assert.deepEqual(catalog.latency, { samples: 0, p50_ms: null, p95_ms: null, max_ms: null });
+  const recent = JSON.parse(run("--slo", "100", "--last", "2", "--latency").stdout).endpoints[0];
+  assert.deepEqual(recent.latency, { samples: 2, p50_ms: 85, p95_ms: 89, max_ms: 89 });
+  assert.equal(recent.slo.samples, recent.latency.samples);
+  assert.equal(run("--latency", "--latency").status, 2);
+});

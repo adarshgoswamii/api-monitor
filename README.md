@@ -95,3 +95,9 @@ exit "$status"
 ```
 
 Use a database with only live endpoints for operational alerts. The report reads stored data without contacting monitored services.
+
+### Report latency alongside availability
+
+Run `node report.mjs --latency` to inspect the last 100 retained checks per endpoint, or `node report.mjs --latency --slo 95 --last 20` to compare latency and availability over the same recent window. Each endpoint gains a `latency` object containing `samples`, `p50_ms`, `p95_ms` and `max_ms`. Missing timings are null when no checks exist.
+
+The nearest-rank calculation includes failures and timeout durations, so slow failures remain visible. With fewer than 20 observations, p95 equals the maximum. Check the sample count before interpreting a spike.
