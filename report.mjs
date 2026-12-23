@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--fail-on-incident] [--max-age SECONDS] [--slo PERCENT [--last CHECKS]]";
+const usage = "Usage: node report.mjs [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS] [--slo PERCENT [--last CHECKS]]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -34,6 +34,12 @@ function parseObjective() {
   return { basisPoints, last: Number(count ?? 100) };
 }
 
+function distribution(times) {
+  times.sort((a, b) => a - b);
+  const rank = percent => times[Math.ceil(times.length * percent / 100) - 1] ?? null;
+  return { samples: times.length, p50_ms: rank(50), p95_ms: rank(95), max_ms: times.at(-1) ?? null };
+}
+
 function budget(row, objective) {
   const { samples, successes, earliest_ms, latest_ms } = row;
   const failures = samples - successes;
@@ -52,39 +58,53 @@ function budget(row, objective) {
 const path = process.env.MONITOR_DB ?? fileURLToPath(new URL("./data/monitor.sqlite", import.meta.url));
 let db;
 try {
+  const latencyFlag = args.indexOf("--latency");
+  if (latencyFlag >= 0) args.splice(latencyFlag, 1);
   const incidentFlag = args.indexOf("--fail-on-incident");
   if (incidentFlag >= 0) args.splice(incidentFlag, 1);
+  const thresholdFlag = args.indexOf("--min-failures");
+  let minimum = 1;
+  if (thresholdFlag >= 0) {
+    const [, count] = args.splice(thresholdFlag, 2);
+    if (incidentFlag < 0 || !/^[1-9]\d*$/.test(count) || !Number.isSafeInteger(Number(count))) {
+      throw new Error(usage);
+    }
+    minimum = Number(count);
+  }
   const maxAgeMs = parseMaxAge();
   const objective = parseObjective();
   db = new DatabaseSync(path, { readOnly: true });
   const rows = db.prepare(`
     WITH ranked AS (
-      SELECT endpoint_id, id, failure, checked_at,
+      SELECT endpoint_id, id, failure, latency_ms, checked_at,
              ROW_NUMBER() OVER (PARTITION BY endpoint_id ORDER BY id DESC) AS position
       FROM checks
     )
     SELECT e.id, e.mode, e.paused, COUNT(c.id) AS retained,
            COUNT(c.id) - COUNT(c.failure) AS successful,
-           (SELECT opened_at FROM incidents WHERE endpoint_id = e.id
-            AND resolved_at IS NULL) AS open_since_ms,
+           i.opened_at AS open_since_ms, COALESCE(i.failures, 0) AS streak,
            COUNT(c.id) FILTER (WHERE position <= $limit) AS samples,
            COUNT(c.id) FILTER (WHERE position <= $limit AND failure IS NULL) AS successes,
            MAX(checked_at) FILTER (WHERE position = 1) AS last_start,
+           json_group_array(latency_ms) FILTER (WHERE $latency AND position <= $limit) AS timings,
            MIN(checked_at) FILTER (WHERE position <= $limit) AS earliest_ms,
            MAX(checked_at) FILTER (WHERE position <= $limit) AS latest_ms
     FROM endpoints e LEFT JOIN ranked c ON c.endpoint_id = e.id
-    GROUP BY e.id ORDER BY e.id
-  `).all({ $limit: objective?.last ?? 100 });
+    LEFT JOIN incidents i ON i.endpoint_id = e.id AND i.resolved_at IS NULL
+    GROUP BY e.id, i.opened_at, i.failures ORDER BY e.id
+  `).all({ $latency: Number(latencyFlag >= 0), $limit: objective?.last ?? 100 });
   // Use one observation time and insertion order, even after a backward clock correction.
   const now = Date.now();
-  const endpoints = rows.map(({ last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+  const endpoints = rows.map(({ streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+    if (thresholdFlag >= 0) row.consecutive_failures = streak;
+    if (latencyFlag >= 0) row.latency = distribution(JSON.parse(timings));
     if (maxAgeMs !== null) row.freshness = freshness(last_start, now, maxAgeMs);
     if (objective) row.slo = budget({ samples, successes, earliest_ms, latest_ms }, objective);
     return row;
   });
   console.log(JSON.stringify({ endpoints }));
   // Keep stdout usable for diagnostics while distinguishing outages from CLI errors.
-  if (incidentFlag >= 0 && endpoints.some(row => row.open_since_ms !== null)) {
+  if (incidentFlag >= 0 && rows.some(row => row.streak >= minimum)) {
     process.exitCode = 3;
   }
 } catch (error) {

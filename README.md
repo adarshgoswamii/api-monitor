@@ -95,3 +95,15 @@ exit "$status"
 ```
 
 Use a database with only live endpoints for operational alerts. The report reads stored data without contacting monitored services.
+
+### Report latency alongside availability
+
+Run `node report.mjs --latency` to inspect the last 100 retained checks per endpoint, or `node report.mjs --latency --slo 95 --last 20` to compare latency and availability over the same recent window. Each endpoint gains a `latency` object containing `samples`, `p50_ms`, `p95_ms` and `max_ms`. Missing timings are null when no checks exist.
+
+The nearest-rank calculation includes failures and timeout durations, so slow failures remain visible. With fewer than 20 observations, p95 equals the maximum. Check the sample count before interpreting a spike.
+
+### Ignore a single transient failure in a shell alert
+
+Use `node report.mjs --fail-on-incident --min-failures 2` to return exit code 3 only when at least one endpoint has failed twice or more in a row. A single failed check still opens an incident. The option changes the shell signal only and adds `consecutive_failures` per endpoint to the JSON.
+
+The count comes from the open incident, independent of the retained history and any `--last` window. A successful check resets the count to zero. Pausing preserves it. The threshold must be a positive integer and requires `--fail-on-incident`.
