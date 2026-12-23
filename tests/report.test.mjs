@@ -177,3 +177,23 @@ test("latency ranks include timeouts, isolate endpoints and respect the SLO wind
   assert.equal(recent.slo.samples, recent.latency.samples);
   assert.equal(run("--latency", "--latency").status, 2);
 });
+
+test("incident thresholds use consecutive failures per endpoint, independent of the SLO window", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  const id = monitor.register({ target: "outage", mode: "sample", name: "Test", timeoutMs: 500 });
+  const args = ["--fail-on-incident", "--min-failures", "2", "--slo", "95", "--last", "1"];
+  for (const [count, status] of [[1, 0], [2, 3], [0, 0], [1, 0]]) {
+    await monitor.check(id);
+    now += 15000;
+    const result = run(...args);
+    assert.equal(result.status, status);
+    const [row] = JSON.parse(result.stdout).endpoints;
+    assert.equal(row.consecutive_failures, count);
+    assert.equal(row.slo.samples, 1);
+  }
+  assert.equal(run("--min-failures", "2").status, 2);
+  assert.equal(run("--fail-on-incident", "--min-failures", "0").status, 2);
+});
