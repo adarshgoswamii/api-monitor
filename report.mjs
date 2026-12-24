@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS] [--slo PERCENT [--last CHECKS]]";
+const usage = "Usage: node report.mjs [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS] [--slo PERCENT [--last CHECKS]]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -58,6 +58,8 @@ function budget(row, objective) {
 const path = process.env.MONITOR_DB ?? fileURLToPath(new URL("./data/monitor.sqlite", import.meta.url));
 let db;
 try {
+  const failureFlag = args.indexOf("--failures");
+  if (failureFlag >= 0) args.splice(failureFlag, 1);
   const recoveryFlag = args.indexOf("--recovery");
   if (recoveryFlag >= 0) args.splice(recoveryFlag, 1);
   const latencyFlag = args.indexOf("--latency");
@@ -84,7 +86,7 @@ try {
              MAX(resolved_at - opened_at) FILTER (WHERE resolved_at >= opened_at) AS longest_ms
       FROM incidents WHERE $recovery AND resolved_at IS NOT NULL GROUP BY endpoint_id
     ), ranked AS (
-      SELECT endpoint_id, id, failure, latency_ms, checked_at,
+      SELECT endpoint_id, id, failure, status, latency_ms, checked_at,
              ROW_NUMBER() OVER (PARTITION BY endpoint_id ORDER BY id DESC) AS position
       FROM checks
     )
@@ -94,6 +96,7 @@ try {
            i.opened_at AS open_since_ms, COALESCE(i.failures, 0) AS streak,
            COUNT(c.id) FILTER (WHERE position <= $limit) AS samples,
            COUNT(c.id) FILTER (WHERE position <= $limit AND failure IS NULL) AS successes,
+           json_group_array(status) FILTER (WHERE $failures AND position <= $limit AND failure IS NOT NULL) AS codes,
            MAX(checked_at) FILTER (WHERE position = 1) AS last_start,
            json_group_array(latency_ms) FILTER (WHERE $latency AND position <= $limit) AS timings,
            MIN(checked_at) FILTER (WHERE position <= $limit) AS earliest_ms,
@@ -102,10 +105,20 @@ try {
     LEFT JOIN incidents i ON i.endpoint_id = e.id AND i.resolved_at IS NULL
     LEFT JOIN recovery r ON r.endpoint_id = e.id
     GROUP BY e.id, i.opened_at, i.failures ORDER BY e.id
-  `).all({ $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: objective?.last ?? 100 });
+  `).all({ $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: objective?.last ?? 100 });
   // Use one observation time and insertion order, even after a backward clock correction.
   const now = Date.now();
-  const endpoints = rows.map(({ resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+  const endpoints = rows.map(({ codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+    if (failureFlag >= 0) {
+      const counts = { no_status: 0, http_4xx: 0, http_5xx: 0, other_http: 0 };
+      for (const code of JSON.parse(codes)) {
+        if (code === null) counts.no_status++;
+        else if (code >= 400 && code < 500) counts.http_4xx++;
+        else if (code >= 500 && code < 600) counts.http_5xx++;
+        else counts.other_http++;
+      }
+      row.failure_counts = counts;
+    }
     if (recoveryFlag >= 0) {
       row.recovery = { resolved: resolved ?? 0, clock_skew: invalid ?? 0, mean_ms, longest_ms };
     }

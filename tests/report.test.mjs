@@ -216,3 +216,26 @@ test("recovery stats exclude open incidents without multiplying checks", async t
   assert.deepEqual(idle.recovery, { resolved: 0, clock_skew: 0, mean_ms: null, longest_ms: null });
   assert.equal(run("--recovery", "--recovery").status, 2);
 });
+
+test("failure classes distinguish missing status from HTTP errors in each SLO window", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  for (const target of ["outage", "search", "catalog"]) {
+    monitor.register({ target, mode: "sample", name: "Private", timeoutMs: 500 });
+  }
+  for (const id of [1, 2, 1, 2, 1]) {
+    await monitor.check(id);
+    now += 15000;
+  }
+  const result = run("--failures", "--slo", "95", "--last", "2");
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stdout, /Private|503|timeout|Simulated/);
+  const [outage, search, idle] = JSON.parse(result.stdout).endpoints;
+  const zero = { no_status: 0, http_4xx: 0, http_5xx: 0, other_http: 0 };
+  assert.deepEqual(outage.failure_counts, { ...zero, http_5xx: 1 });
+  assert.deepEqual(search.failure_counts, { ...zero, no_status: 1 });
+  assert.deepEqual(idle.failure_counts, zero);
+  assert.equal(run("--failures", "--failures").status, 2);
+});

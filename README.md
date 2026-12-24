@@ -111,3 +111,7 @@ The count comes from the open incident, independent of the retained history and 
 ### Measure recovery after an outage
 
 Run `node report.mjs --recovery` to see each endpoint's resolved incident count, mean and longest observed recovery in milliseconds. This uses retained incidents (up to 20 including any open one), independently of the SLO check window. The interval runs from the first failed check to the first successful one, so pauses and probe frequency affect the estimate. Open incidents are excluded. A resolution before its opening increments `clock_skew` within `resolved` but contributes no duration. With no usable intervals, both durations are null.
+
+### Diagnose a missed availability target
+
+Run `node report.mjs --failures --slo 95 --last 20`. Each endpoint's `failure_counts` groups the window's failed checks into HTTP 4xx, 5xx, other HTTP and no recorded status. The four counts sum to `slo.failures`. Missing status can mean a timeout, a connection problem or a blocked request. The report omits raw error messages. Use `--failures` alone for all retained checks and inspect `retained` to distinguish an empty history from a healthy one.
