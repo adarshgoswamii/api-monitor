@@ -107,3 +107,7 @@ The nearest-rank calculation includes failures and timeout durations, so slow fa
 Use `node report.mjs --fail-on-incident --min-failures 2` to return exit code 3 only when at least one endpoint has failed twice or more in a row. A single failed check still opens an incident. The option changes the shell signal only and adds `consecutive_failures` per endpoint to the JSON.
 
 The count comes from the open incident, independent of the retained history and any `--last` window. A successful check resets the count to zero. Pausing preserves it. The threshold must be a positive integer and requires `--fail-on-incident`.
+
+### Measure recovery after an outage
+
+Run `node report.mjs --recovery` to see each endpoint's resolved incident count, mean and longest observed recovery in milliseconds. This uses retained incidents (up to 20 including any open one), independently of the SLO check window. The interval runs from the first failed check to the first successful one, so pauses and probe frequency affect the estimate. Open incidents are excluded. A resolution before its opening increments `clock_skew` within `resolved` but contributes no duration. With no usable intervals, both durations are null.

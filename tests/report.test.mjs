@@ -197,3 +197,22 @@ test("incident thresholds use consecutive failures per endpoint, independent of 
   assert.equal(run("--min-failures", "2").status, 2);
   assert.equal(run("--fail-on-incident", "--min-failures", "0").status, 2);
 });
+
+test("recovery stats exclude open incidents without multiplying checks", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  for (const target of ["outage", "catalog"]) {
+    monitor.register({ target, mode: "sample", name: "Example", timeoutMs: 500 });
+  }
+  for (const time of [0, 15000, 30000, 45000, 75000, 105000, 120000]) {
+    now = time;
+    await monitor.check(1);
+  }
+  const [sample, idle] = JSON.parse(run("--recovery", "--slo", "90", "--last", "1").stdout).endpoints;
+  assert.deepEqual(sample.recovery, { resolved: 2, clock_skew: 0, mean_ms: 45000, longest_ms: 60000 });
+  assert.equal(sample.retained, 7);
+  assert.deepEqual(idle.recovery, { resolved: 0, clock_skew: 0, mean_ms: null, longest_ms: null });
+  assert.equal(run("--recovery", "--recovery").status, 2);
+});
