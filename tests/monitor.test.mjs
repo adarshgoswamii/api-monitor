@@ -274,3 +274,24 @@ test("an overdue endpoint cannot repeatedly overtake a peer after clock rollback
   now += 15000; // Both are eligible again, but only one has run since rollback.
   assert.equal(monitor.nextScheduled(15000), second);
 });
+
+test("internal probe errors yield the scheduler to other endpoints without faking downtime", async t => {
+  let now = 0;
+  const monitor = new Monitor({
+    now: () => now, allowedHosts: new Set(["status.example.com"]),
+    probe: async () => { throw new Error("probe stopped"); },
+  });
+  t.after(() => monitor.close());
+  const live = monitor.register({ name: "Live", mode: "live", target: "https://status.example.com/", timeoutMs: 500 });
+  const peer = monitor.register({ name: "Catalog", target: "catalog", timeoutMs: 500, mode: "sample" });
+  await assert.rejects(monitor.check(live), /probe stopped/);
+  now = 3000;
+  assert.equal(monitor.nextScheduled(15000), peer);
+  await monitor.check(peer);
+  now = 14999;
+  assert.equal(monitor.nextScheduled(15000), undefined);
+  now++;
+  assert.equal(monitor.nextScheduled(15000), live);
+  assert.deepEqual(monitor.history(live), []);
+  assert.deepEqual(monitor.incidents(live), []);
+});

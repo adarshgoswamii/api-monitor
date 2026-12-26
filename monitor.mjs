@@ -21,6 +21,7 @@ export class Monitor {
   #allowed;
   #now;
   #active = false;
+  #internalFailures = new Map();
   #lastStart = -Infinity;
 
   constructor({ path = ":memory:", probe, allowedHosts = new Set(), now = Date.now } = {}) {
@@ -162,7 +163,12 @@ export class Monitor {
       WHERE e.paused = 0 AND (latest.id IS NULL OR latest.checked_at <= ? OR latest.checked_at > ?)
       -- Unchecked endpoints first, then oldest insertion even across clock jumps.
       ORDER BY latest.id, e.id
-    `).all(now - intervalMs, now).find(endpoint => this.canCheck(endpoint))?.id;
+    `).all(now - intervalMs, now).find(endpoint => {
+      const failedAt = this.#internalFailures.get(endpoint.id);
+      // An internal error leaves no check row. Avoid retrying the same endpoint every tick.
+      if (failedAt !== undefined && now >= failedAt && now - failedAt < intervalMs) return false;
+      return this.canCheck(endpoint);
+    })?.id;
   }
 
   async check(id, { intervalMs = 15000 } = {}) {
@@ -202,7 +208,11 @@ export class Monitor {
         this.#db.exec("ROLLBACK");
         throw error;
       }
+      this.#internalFailures.delete(id);
       return result;
+    } catch (error) {
+      this.#internalFailures.set(id, this.#now());
+      throw error;
     } finally {
       this.#active = false;
     }
@@ -213,6 +223,7 @@ export class Monitor {
     if (!this.#db.prepare("DELETE FROM endpoints WHERE id = ?").run(id).changes) {
       throw new InputError("Endpoint not found.");
     }
+    this.#internalFailures.delete(id);
   }
 
   close() {
