@@ -257,3 +257,41 @@ test("history pruning is per endpoint and preserves an older open incident", asy
   assert.equal(monitor.history(quiet).length, 1);
   assert.equal(monitor.incidents(quiet)[0].failures, 1);
 });
+
+test("an overdue endpoint cannot repeatedly overtake a peer after clock rollback", async t => {
+  let now = 3600000;
+  const monitor = new Monitor({ now: () => now });
+  t.after(() => monitor.close());
+  const register = target => monitor.register({ name: target, target, mode: "sample", timeoutMs: 500 });
+  const first = register("catalog");
+  const second = register("search");
+  await monitor.check(first);
+  now += 15000;
+  await monitor.check(second);
+  now = 0;
+  assert.equal(monitor.nextScheduled(15000), first);
+  await monitor.check(first);
+  now += 15000; // Both are eligible again, but only one has run since rollback.
+  assert.equal(monitor.nextScheduled(15000), second);
+});
+
+test("internal probe errors yield the scheduler to other endpoints without faking downtime", async t => {
+  let now = 0;
+  const monitor = new Monitor({
+    now: () => now, allowedHosts: new Set(["status.example.com"]),
+    probe: async () => { throw new Error("probe stopped"); },
+  });
+  t.after(() => monitor.close());
+  const live = monitor.register({ name: "Live", mode: "live", target: "https://status.example.com/", timeoutMs: 500 });
+  const peer = monitor.register({ name: "Catalog", target: "catalog", timeoutMs: 500, mode: "sample" });
+  await assert.rejects(monitor.check(live), /probe stopped/);
+  now = 3000;
+  assert.equal(monitor.nextScheduled(15000), peer);
+  await monitor.check(peer);
+  now = 14999;
+  assert.equal(monitor.nextScheduled(15000), undefined);
+  now++;
+  assert.equal(monitor.nextScheduled(15000), live);
+  assert.deepEqual(monitor.history(live), []);
+  assert.deepEqual(monitor.incidents(live), []);
+});
