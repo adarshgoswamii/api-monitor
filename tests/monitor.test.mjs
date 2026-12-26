@@ -257,3 +257,20 @@ test("history pruning is per endpoint and preserves an older open incident", asy
   assert.equal(monitor.history(quiet).length, 1);
   assert.equal(monitor.incidents(quiet)[0].failures, 1);
 });
+
+test("an overdue endpoint cannot repeatedly overtake a peer after clock rollback", async t => {
+  let now = 3600000;
+  const monitor = new Monitor({ now: () => now });
+  t.after(() => monitor.close());
+  const register = target => monitor.register({ name: target, target, mode: "sample", timeoutMs: 500 });
+  const first = register("catalog");
+  const second = register("search");
+  await monitor.check(first);
+  now += 15000;
+  await monitor.check(second);
+  now = 0;
+  assert.equal(monitor.nextScheduled(15000), first);
+  await monitor.check(first);
+  now += 15000; // Both are eligible again, but only one has run since rollback.
+  assert.equal(monitor.nextScheduled(15000), second);
+});

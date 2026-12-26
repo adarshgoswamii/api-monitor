@@ -155,14 +155,13 @@ export class Monitor {
     // A clock correction can leave the latest stored check in the future.
     const now = this.#now();
     return this.#db.prepare(`
-      SELECT id, mode, target FROM (
-        SELECT e.id, e.mode, e.target, (
-          SELECT c.checked_at FROM checks c WHERE c.endpoint_id = e.id ORDER BY c.id DESC LIMIT 1
-        ) AS last_check
-        FROM endpoints e WHERE e.paused = 0
+      SELECT e.id, e.mode, e.target
+      FROM endpoints e LEFT JOIN checks latest ON latest.id = (
+        SELECT c.id FROM checks c WHERE c.endpoint_id = e.id ORDER BY c.id DESC LIMIT 1
       )
-      WHERE last_check IS NULL OR last_check <= ? OR last_check > ?
-      ORDER BY last_check, id
+      WHERE e.paused = 0 AND (latest.id IS NULL OR latest.checked_at <= ? OR latest.checked_at > ?)
+      -- Unchecked endpoints first, then oldest insertion even across clock jumps.
+      ORDER BY latest.id, e.id
     `).all(now - intervalMs, now).find(endpoint => this.canCheck(endpoint))?.id;
   }
 

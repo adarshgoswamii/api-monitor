@@ -14,6 +14,8 @@ Open `http://127.0.0.1:3003/`. Register a sample scenario and refresh the dashbo
 
 The monitor runs one check at a time. Each endpoint is scheduled at most once a minute by default. Manual checks use a 15-second per-endpoint cooldown and a one-second global start interval. SQLite stores up to 100 results per endpoint. Removing an endpoint also removes its history. The dashboard supports up to 12 endpoints.
 
+The scheduler prioritizes unchecked endpoints, then the earliest recorded check by insertion order among due endpoints. After a backward clock adjustment, endpoints with future timestamps remain eligible without losing their turn to newly checked peers.
+
 ## Try an incident
 
 Choose **Outage and recovery** and add the sample. Refresh after the first check to see an alert linking to the endpoint. The sample repeats two HTTP 503 responses followed by a success. The second failure updates the same incident. The success removes the alert and records the recovery time under **Incident history (UTC)**.
