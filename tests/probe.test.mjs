@@ -62,10 +62,29 @@ test("blocks an unsafe redirect and limits a redirect chain", async () => {
   });
   assert.equal(result.failure, "Redirect destination was blocked.");
   assert.equal(requests, 1);
-  const loop = await probeEndpoint(url, {
-    ...options, send: async () => ({ status: 302, location: "/another-health" }),
+  let hops = 0;
+  const chain = await probeEndpoint(url, {
+    ...options, send: async () => ({ status: 302, location: "/next-" + ++hops }),
   });
-  assert.equal(loop.failure, "Redirect limit reached.");
+  assert.equal(chain.failure, "Redirect limit reached.");
+  assert.equal(hops, 4);
+});
+
+test("stops a normalized redirect cycle before repeating DNS or transport", async () => {
+  let lookups = 0;
+  const paths = [];
+  const result = await probeEndpoint(url, {
+    ...options,
+    resolve: async () => { lookups++; return records; },
+    send: async target => {
+      paths.push(target.pathname);
+      return { status: 307, location: paths.length === 1 ? "/other" : "https://STATUS.example.com:443/x/../health" };
+    },
+  });
+  assert.equal(result.failure, "Redirect loop detected.");
+  assert.equal(result.status, null);
+  assert.equal(lookups, 2);
+  assert.deepEqual(paths, ["/health", "/other"]);
 });
 
 test("rejects a redirect whose approved hostname resolves to a private address", async () => {
@@ -191,5 +210,23 @@ test("a failing set of alternate connections never gets a fresh global timeout",
     assert.ok(signals.every(signal => signal.aborted));
   } finally {
     clearTimeout(keepAlive);
+  }
+});
+
+test("keeps a dual-stack fallback inside the retry cap in either DNS order", async () => {
+  const ipv6 = [1, 2, 3].map(n => ({ address: `2606:4700:4700::${n}`, family: 6 }));
+  for (const [preferred, fallback] of [[ipv6, alternateRecords], [alternateRecords, ipv6]]) {
+    const attempts = [];
+    const result = await probeEndpoint(url, {
+      ...options,
+      resolve: async () => [...preferred, ...fallback],
+      send: async (_target, record) => {
+        attempts.push(record);
+        if (record.family === preferred[0].family) throw Object.assign(new Error(), { code: "ENETUNREACH" });
+        return { status: 200 };
+      },
+    });
+    assert.equal(result.failure, null);
+    assert.deepEqual(attempts, [preferred[0], fallback[0]]);
   }
 });

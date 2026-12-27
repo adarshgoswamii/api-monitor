@@ -83,7 +83,12 @@ function abortable(operation, signal) {
 
 async function readWithFailover(url, addresses, signal, timeoutMs, start, send) {
   const unique = new Map(addresses.map(record => [record.address, record]));
-  const candidates = [...unique.values()].slice(0, maxAddressesPerHop);
+  const ordered = [...unique.values()];
+  // Keep the resolver's first choice, but leave room for a working network
+  // family when the preferred one has several unreachable addresses.
+  const alternate = ordered.findIndex(record => record.family !== ordered[0].family);
+  if (alternate > 1) ordered.splice(1, 0, ordered.splice(alternate, 1)[0]);
+  const candidates = ordered.slice(0, maxAddressesPerHop);
   for (let index = 0; index < candidates.length; index++) {
     signal.throwIfAborted();
     const remaining = candidates.length - index;
@@ -114,7 +119,13 @@ export async function probeEndpoint(value, {
   let failure = null;
   try {
     url = validateUrl(value, allowedHosts);
+    const visited = new Set();
     for (let hop = 0; ; hop++) {
+      if (visited.has(url.href)) {
+        failure = "Redirect loop detected.";
+        break;
+      }
+      visited.add(url.href);
       const addresses = await abortable(resolve(url.hostname, signal), signal);
       if (!addresses.length || addresses.some(record => !isPublic(record.address) || record.family !== isIP(record.address))) {
         failure = "DNS returned a restricted address.";
