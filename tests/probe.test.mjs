@@ -193,3 +193,21 @@ test("a failing set of alternate connections never gets a fresh global timeout",
     clearTimeout(keepAlive);
   }
 });
+
+test("keeps a dual-stack fallback inside the retry cap in either DNS order", async () => {
+  const ipv6 = [1, 2, 3].map(n => ({ address: `2606:4700:4700::${n}`, family: 6 }));
+  for (const [preferred, fallback] of [[ipv6, alternateRecords], [alternateRecords, ipv6]]) {
+    const attempts = [];
+    const result = await probeEndpoint(url, {
+      ...options,
+      resolve: async () => [...preferred, ...fallback],
+      send: async (_target, record) => {
+        attempts.push(record);
+        if (record.family === preferred[0].family) throw Object.assign(new Error(), { code: "ENETUNREACH" });
+        return { status: 200 };
+      },
+    });
+    assert.equal(result.failure, null);
+    assert.deepEqual(attempts, [preferred[0], fallback[0]]);
+  }
+});
