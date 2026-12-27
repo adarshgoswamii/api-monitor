@@ -119,7 +119,13 @@ export async function probeEndpoint(value, {
   let failure = null;
   try {
     url = validateUrl(value, allowedHosts);
+    const visited = new Set();
     for (let hop = 0; ; hop++) {
+      if (visited.has(url.href)) {
+        failure = "Redirect loop detected.";
+        break;
+      }
+      visited.add(url.href);
       const addresses = await abortable(resolve(url.hostname, signal), signal);
       if (!addresses.length || addresses.some(record => !isPublic(record.address) || record.family !== isIP(record.address))) {
         failure = "DNS returned a restricted address.";
