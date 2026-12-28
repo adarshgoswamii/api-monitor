@@ -175,6 +175,15 @@ test("latency ranks include timeouts, isolate endpoints and respect the SLO wind
   const recent = JSON.parse(run("--slo", "100", "--last", "2", "--latency").stdout).endpoints[0];
   assert.deepEqual(recent.latency, { samples: 2, p50_ms: 85, p95_ms: 89, max_ms: 89 });
   assert.equal(recent.slo.samples, recent.latency.samples);
+  const window = JSON.parse(run("--last", "2", "--latency", "--failures").stdout).endpoints[0];
+  assert.deepEqual(window.latency, recent.latency);
+  assert.equal(window.failure_counts.no_status, 0);
+  assert.equal(window.retained, 5);
+  assert.equal("slo" in window, false);
+  for (const size of ["0", "101", "1.5"]) {
+    assert.equal(run("--latency", "--last", size).status, 2);
+  }
+  assert.equal(run("--recovery", "--last", "5").status, 2);
   assert.equal(run("--latency", "--latency").status, 2);
 });
 
@@ -237,6 +246,10 @@ test("failure classes distinguish missing status from HTTP errors in each SLO wi
   assert.deepEqual(outage.failure_counts, { ...zero, http_5xx: 1 });
   assert.deepEqual(search.failure_counts, { ...zero, no_status: 1 });
   assert.deepEqual(idle.failure_counts, zero);
+  const withoutSlo = run("--failures", "--last", "2");
+  assert.equal(withoutSlo.status, 0);
+  assert.deepEqual(JSON.parse(withoutSlo.stdout).endpoints[0].failure_counts,
+    JSON.parse(result.stdout).endpoints[0].failure_counts);
   assert.equal(run("--failures", "--failures").status, 2);
 });
 

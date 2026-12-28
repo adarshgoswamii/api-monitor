@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--last CHECKS]]";
+const usage = "Usage: node report.mjs [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT] [--last CHECKS]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -23,15 +23,15 @@ function freshness(start, now, limit) {
 
 function parseObjective() {
   if (!args.length) return null;
-  const [flag, percent, lastFlag, count] = args;
+  const [flag, percent] = args;
   if (flag !== "--slo" || !/^(?:0|[1-9]\d{0,2})(?:\.\d{1,2})?$/.test(percent)
-      || (args.length !== 2 && !(args.length === 4 && lastFlag === "--last" && /^(?:[1-9]\d?|100)$/.test(count)))) {
+      || args.length !== 2) {
     throw new Error(usage);
   }
   const [whole, fraction = ""] = percent.split(".");
   const basisPoints = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
   if (basisPoints < 1 || basisPoints > 10000) throw new Error(usage);
-  return { basisPoints, last: Number(count ?? 100) };
+  return { basisPoints };
 }
 
 function distribution(times) {
@@ -79,7 +79,16 @@ try {
   if (freshnessFlag >= 0) args.splice(freshnessFlag, 1);
   const maxAgeMs = parseMaxAge();
   if (freshnessFlag >= 0 && maxAgeMs === null) throw new Error(usage);
+  const windowFlag = args.indexOf("--last");
+  let limit = 100;
+  if (windowFlag >= 0) {
+    const [, count] = args.splice(windowFlag, 2);
+    if (!/^(?:[1-9]\d?|100)$/.test(count)) throw new Error(usage);
+    limit = Number(count);
+  }
   const objective = parseObjective();
+  if (windowFlag >= 0 && !objective && latencyFlag < 0 && failureFlag < 0) throw new Error(usage);
+  if (objective) objective.last = limit;
   db = new DatabaseSync(path, { readOnly: true });
   const rows = db.prepare(`
     WITH recovery AS (
@@ -108,7 +117,7 @@ try {
     LEFT JOIN incidents i ON i.endpoint_id = e.id AND i.resolved_at IS NULL
     LEFT JOIN recovery r ON r.endpoint_id = e.id
     GROUP BY e.id, i.opened_at, i.failures ORDER BY e.id
-  `).all({ $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: objective?.last ?? 100 });
+  `).all({ $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
   // Use one observation time and insertion order, even after a backward clock correction.
   const now = Date.now();
   const endpoints = rows.map(({ codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {

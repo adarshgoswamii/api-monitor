@@ -123,3 +123,7 @@ Run `node report.mjs --failures --slo 95 --last 20`. Each endpoint's `failure_co
 ### Alert on missing observations
 
 Run `node report.mjs --max-age 180 --fail-on-stale > status.json` to detect a stopped scheduler even when the last probe succeeded. Exit 4 means an unpaused endpoint has an old, missing or future check. Paused endpoints remain in JSON but are ignored by this gate. An empty inventory passes. Add `--fail-on-incident` to check outages too. An incident meeting the configured threshold takes precedence (exit 3).
+
+### Inspect recent failures without setting an objective
+
+Run `node report.mjs --last 10 --failures --latency` for a recent diagnostic window per endpoint. Choose 1 to 100 checks in insertion order. Both breakdowns use the same window, including when combined with an SLO. Retained totals, incident streaks and recovery statistics stay independent of the window. Without a breakdown or SLO, `--last` is rejected.
