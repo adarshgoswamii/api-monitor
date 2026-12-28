@@ -119,3 +119,7 @@ Run `node report.mjs --recovery` to see each endpoint's resolved incident count,
 ### Diagnose a missed availability target
 
 Run `node report.mjs --failures --slo 95 --last 20`. Each endpoint's `failure_counts` groups the window's failed checks into HTTP 4xx, 5xx, other HTTP and no recorded status. The four counts sum to `slo.failures`. Missing status can mean a timeout, a connection problem or a blocked request. The report omits raw error messages. Use `--failures` alone for all retained checks and inspect `retained` to distinguish an empty history from a healthy one.
+
+### Alert on missing observations
+
+Run `node report.mjs --max-age 180 --fail-on-stale > status.json` to detect a stopped scheduler even when the last probe succeeded. Exit 4 means an unpaused endpoint has an old, missing or future check. Paused endpoints remain in JSON but are ignored by this gate. An empty inventory passes. Add `--fail-on-incident` to check outages too. An incident meeting the configured threshold takes precedence (exit 3).

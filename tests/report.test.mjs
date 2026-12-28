@@ -239,3 +239,30 @@ test("failure classes distinguish missing status from HTTP errors in each SLO wi
   assert.deepEqual(idle.failure_counts, zero);
   assert.equal(run("--failures", "--failures").status, 2);
 });
+
+test("freshness gate ignores paused endpoints and preserves incident precedence", async t => {
+  const { path, run } = temporaryReport(t);
+  const flag = "--fail-on-stale";
+  const gate = (...extra) => run(flag, "--max-age", "300", ...extra);
+  assert.equal(run(flag).status, 2);
+  assert.equal(gate(flag).status, 2);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  const id = monitor.register({ target: "outage", mode: "sample", name: "Demo", timeoutMs: 500 });
+  assert.equal(gate().status, 4);
+  await monitor.check(id);
+  const stale = gate();
+  assert.equal(stale.status, 4);
+  assert.equal(JSON.parse(stale.stdout).endpoints[0].freshness.status, "stale");
+  assert.equal(gate("--fail-on-incident").status, 3);
+  monitor.setPaused(id, true);
+  assert.equal(gate().status, 0);
+  monitor.setPaused(id, false);
+  now = Date.now() + 3600000;
+  await monitor.check(id);
+  assert.equal(gate().status, 4);
+  now = Date.now();
+  await monitor.check(id);
+  assert.equal(gate().status, 0);
+});

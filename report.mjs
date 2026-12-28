@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS] [--slo PERCENT [--last CHECKS]]";
+const usage = "Usage: node report.mjs [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--last CHECKS]]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -75,7 +75,10 @@ try {
     }
     minimum = Number(count);
   }
+  const freshnessFlag = args.indexOf("--fail-on-stale");
+  if (freshnessFlag >= 0) args.splice(freshnessFlag, 1);
   const maxAgeMs = parseMaxAge();
+  if (freshnessFlag >= 0 && maxAgeMs === null) throw new Error(usage);
   const objective = parseObjective();
   db = new DatabaseSync(path, { readOnly: true });
   const rows = db.prepare(`
@@ -132,6 +135,8 @@ try {
   // Keep stdout usable for diagnostics while distinguishing outages from CLI errors.
   if (incidentFlag >= 0 && rows.some(row => row.streak >= minimum)) {
     process.exitCode = 3;
+  } else if (freshnessFlag >= 0 && endpoints.some(row => !row.paused && row.freshness.status !== "fresh")) {
+    process.exitCode = 4;
   }
 } catch (error) {
   const invalid = error.message === usage;
