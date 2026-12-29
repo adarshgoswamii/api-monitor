@@ -279,3 +279,26 @@ test("freshness gate ignores paused endpoints and preserves incident precedence"
   await monitor.check(id);
   assert.equal(gate().status, 0);
 });
+
+test("SLO gate uses exact budgets after recovery and treats missing active data as unknown", async t => {
+  const { path, run } = temporaryReport(t);
+  const gate = (target, ...extra) => run("--slo", target, "--fail-on-slo", "--last", "5", ...extra);
+  assert.equal(run("--fail-on-slo").status, 2);
+  assert.equal(gate("80", "--fail-on-slo").status, 2);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  const id = monitor.register({ target: "checkout", mode: "sample", name: "Demo", timeoutMs: 500 });
+  assert.equal(gate("80").status, 5);
+  for (let n = 0; n < 5; n++) {
+    now += 20000;
+    await monitor.check(id);
+  }
+  assert.equal(gate("80").status, 0);
+  const missed = gate("80.01", "--fail-on-incident");
+  assert.equal(missed.status, 5);
+  assert.equal(JSON.parse(missed.stdout).endpoints[0].slo.status, "breached");
+  assert.equal(gate("80.01", "--max-age", "1", "--fail-on-stale").status, 4);
+  monitor.setPaused(id, true);
+  assert.equal(gate("100").status, 0);
+});

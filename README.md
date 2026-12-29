@@ -127,3 +127,9 @@ Run `node report.mjs --max-age 180 --fail-on-stale > status.json` to detect a st
 ### Inspect recent failures without setting an objective
 
 Run `node report.mjs --last 10 --failures --latency` for a recent diagnostic window per endpoint. Choose 1 to 100 checks in insertion order. Both breakdowns use the same window, including when combined with an SLO. Retained totals, incident streaks and recovery statistics stay independent of the window. Without a breakdown or SLO, `--last` is rejected.
+
+### Enforce availability in a deployment check
+
+Run `node report.mjs --slo 99.9 --last 100 --fail-on-slo > availability.json`. Exit 5 means at least one active endpoint breached its objective or has no observations. The report still distinguishes these cases. A recovered endpoint can keep failing until the failure leaves its window. At 99.9% with 100 samples, even one failure breaks the budget.
+
+Paused endpoints remain visible but do not block this check. An empty inventory passes. When combined, incident (3) and freshness (4) gates take precedence in that order.
