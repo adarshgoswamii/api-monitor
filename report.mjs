@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo]] [--last CHECKS]";
+const usage = "Usage: node report.mjs [--transitions] [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo]] [--last CHECKS]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -58,6 +58,8 @@ function budget(row, objective) {
 const path = process.env.MONITOR_DB ?? fileURLToPath(new URL("./data/monitor.sqlite", import.meta.url));
 let db;
 try {
+  const transitionsFlag = args.indexOf("--transitions");
+  if (transitionsFlag >= 0) args.splice(transitionsFlag, 1);
   const failureFlag = args.indexOf("--failures");
   if (failureFlag >= 0) args.splice(failureFlag, 1);
   const recoveryFlag = args.indexOf("--recovery");
@@ -90,7 +92,7 @@ try {
   if (sloGate >= 0) args.splice(sloGate, 1);
   const objective = parseObjective();
   if (sloGate >= 0 && !objective) throw new Error(usage);
-  if (windowFlag >= 0 && !objective && latencyFlag < 0 && failureFlag < 0) throw new Error(usage);
+  if (windowFlag >= 0 && !objective && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0) throw new Error(usage);
   if (objective) objective.last = limit;
   db = new DatabaseSync(path, { readOnly: true });
   const rows = db.prepare(`
@@ -111,6 +113,8 @@ try {
            i.opened_at AS open_since_ms, COALESCE(i.failures, 0) AS streak,
            COUNT(c.id) FILTER (WHERE position <= $limit) AS samples,
            COUNT(c.id) FILTER (WHERE position <= $limit AND failure IS NULL) AS successes,
+           json_group_array(failure IS NULL ORDER BY c.id)
+             FILTER (WHERE $transitions AND position <= $limit) AS outcomes,
            json_group_array(status) FILTER (WHERE $failures AND position <= $limit AND failure IS NOT NULL) AS codes,
            MAX(checked_at) FILTER (WHERE position = 1) AS last_start,
            json_group_array(latency_ms) FILTER (WHERE $latency AND position <= $limit) AS timings,
@@ -120,10 +124,20 @@ try {
     LEFT JOIN incidents i ON i.endpoint_id = e.id AND i.resolved_at IS NULL
     LEFT JOIN recovery r ON r.endpoint_id = e.id
     GROUP BY e.id, i.opened_at, i.failures ORDER BY e.id
-  `).all({ $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
+  `).all({ $transitions: Number(transitionsFlag >= 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
   // Use one observation time and insertion order, even after a backward clock correction.
   const now = Date.now();
-  const endpoints = rows.map(({ codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+  const endpoints = rows.map(({ outcomes, codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+    if (transitionsFlag >= 0) {
+      const history = JSON.parse(outcomes);
+      let drops = 0, recoveries = 0;
+      for (let i = 1; i < history.length; i++) {
+        if (history[i] === history[i - 1]) continue;
+        if (history[i]) recoveries++;
+        else drops++;
+      }
+      row.transitions = { samples: history.length, drops, recoveries };
+    }
     if (failureFlag >= 0) {
       const counts = { no_status: 0, http_4xx: 0, http_5xx: 0, other_http: 0 };
       for (const code of JSON.parse(codes)) {

@@ -302,3 +302,27 @@ test("SLO gate uses exact budgets after recovery and treats missing active data 
   monitor.setPaused(id, true);
   assert.equal(gate("100").status, 0);
 });
+
+test("transitions count only adjacent checks within each endpoint window in insertion order", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 200000;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  for (const target of ["checkout", "outage", "catalog"]) {
+    monitor.register({ target, mode: "sample", name: "Demo", timeoutMs: 500 });
+  }
+  for (const id of [1, 2, 1, 2, 1, 1, 1]) {
+    now -= 10000;
+    await monitor.check(id);
+  }
+  const report = n => JSON.parse(run("--transitions", "--last", String(n)).stdout)
+    .endpoints.map(row => row.transitions);
+  assert.deepEqual(report(5), [
+    { samples: 5, drops: 1, recoveries: 1 },
+    { samples: 2, drops: 0, recoveries: 0 },
+    { samples: 0, drops: 0, recoveries: 0 },
+  ]);
+  assert.deepEqual(report(3)[0], { samples: 3, drops: 0, recoveries: 1 });
+  assert.deepEqual(report(1)[0], { samples: 1, drops: 0, recoveries: 0 });
+  assert.equal(run("--transitions", "--transitions").status, 2);
+});

@@ -133,3 +133,7 @@ Run `node report.mjs --last 10 --failures --latency` for a recent diagnostic win
 Run `node report.mjs --slo 99.9 --last 100 --fail-on-slo > availability.json`. Exit 5 means at least one active endpoint breached its objective or has no observations. The report still distinguishes these cases. A recovered endpoint can keep failing until the failure leaves its window. At 99.9% with 100 samples, even one failure breaks the budget.
 
 Paused endpoints remain visible but do not block this check. An empty inventory passes. When combined, incident (3) and freshness (4) gates take precedence in that order.
+
+### Distinguish flapping from a continuous outage
+
+Run `node report.mjs --transitions --last 20 --failures`. Each endpoint reports how often adjacent checks changed from success to failure (`drops`) or failure to success (`recoveries`). For example, success → failure → failure → success gives one drop and one recovery. The first sample sets the baseline, even if it failed. Only checks inside the window count, in insertion order so clock corrections cannot reorder them.
