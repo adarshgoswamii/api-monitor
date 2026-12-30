@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--transitions] [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo]] [--last CHECKS]";
+const usage = "Usage: node report.mjs [--transitions] [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -90,6 +90,13 @@ try {
   }
   const sloGate = args.indexOf("--fail-on-slo");
   if (sloGate >= 0) args.splice(sloGate, 1);
+  const sampleFlag = args.indexOf("--min-samples");
+  let required = 1;
+  if (sampleFlag >= 0) {
+    const [, count] = args.splice(sampleFlag, 2);
+    if (sloGate < 0 || !/^[1-9]\d*$/.test(count) || Number(count) > limit) throw new Error(usage);
+    required = Number(count);
+  }
   const objective = parseObjective();
   if (sloGate >= 0 && !objective) throw new Error(usage);
   if (windowFlag >= 0 && !objective && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0) throw new Error(usage);
@@ -155,6 +162,7 @@ try {
     if (latencyFlag >= 0) row.latency = distribution(JSON.parse(timings));
     if (maxAgeMs !== null) row.freshness = freshness(last_start, now, maxAgeMs);
     if (objective) row.slo = budget({ samples, successes, earliest_ms, latest_ms }, objective);
+    if (sampleFlag >= 0) row.slo.samples_needed = Math.max(0, required - samples);
     return row;
   });
   console.log(JSON.stringify({ endpoints }));
@@ -163,7 +171,7 @@ try {
     process.exitCode = 3;
   } else if (freshnessFlag >= 0 && endpoints.some(row => !row.paused && row.freshness.status !== "fresh")) {
     process.exitCode = 4;
-  } else if (sloGate >= 0 && endpoints.some(row => !row.paused && row.slo.status !== "met")) {
+  } else if (sloGate >= 0 && endpoints.some(row => !row.paused && (row.slo.status !== "met" || row.slo.samples < required))) {
     process.exitCode = 5;
   }
 } catch (error) {

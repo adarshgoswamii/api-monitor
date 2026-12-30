@@ -137,3 +137,7 @@ Paused endpoints remain visible but do not block this check. An empty inventory 
 ### Distinguish flapping from a continuous outage
 
 Run `node report.mjs --transitions --last 20 --failures`. Each endpoint reports how often adjacent checks changed from success to failure (`drops`) or failure to success (`recoveries`). For example, success → failure → failure → success gives one drop and one recovery. The first sample sets the baseline, even if it failed. Only checks inside the window count, in insertion order so clock corrections cannot reorder them.
+
+### Guard against a cold monitoring history
+
+Run `node report.mjs --slo 99 --last 100 --fail-on-slo --min-samples 20` before a rollout. A new endpoint with one successful probe can meet the percentage target but still lack evidence. The gate returns 5 if any active endpoint has too few checks. Each endpoint reports `slo.samples_needed` separately from its observed percentage and status. Choose a positive minimum no larger than the window. Paused endpoints remain visible without blocking the rollout.

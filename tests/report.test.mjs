@@ -326,3 +326,27 @@ test("transitions count only adjacent checks within each endpoint window in inse
   assert.deepEqual(report(1)[0], { samples: 1, drops: 0, recoveries: 0 });
   assert.equal(run("--transitions", "--transitions").status, 2);
 });
+
+test("SLO gates can require a minimum number of observations per active endpoint", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 10000;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  const id = monitor.register({ target: "catalog", mode: "sample", name: "Demo", timeoutMs: 500 });
+  const gate = n => run("--slo", "99", "--last", "2", "--fail-on-slo", "--min-samples", n);
+  assert.equal(gate("3").status, 2);
+  assert.equal(gate("0").status, 2);
+  assert.equal(run("--slo", "90", "--min-samples", "1").status, 2);
+  await monitor.check(id);
+  const partial = gate("2");
+  assert.equal(partial.status, 5);
+  const { slo } = JSON.parse(partial.stdout).endpoints[0];
+  assert.equal(slo.status, "met");
+  assert.equal(slo.samples_needed, 1);
+  monitor.setPaused(id, true);
+  assert.equal(gate("2").status, 0);
+  monitor.setPaused(id, false);
+  now += 20000;
+  await monitor.check(id);
+  assert.equal(gate("2").status, 0);
+});
