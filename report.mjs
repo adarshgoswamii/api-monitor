@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--transitions] [--failures] [--recovery] [--latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
+const usage = "Usage: node report.mjs [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -64,6 +64,8 @@ try {
   if (failureFlag >= 0) args.splice(failureFlag, 1);
   const recoveryFlag = args.indexOf("--recovery");
   if (recoveryFlag >= 0) args.splice(recoveryFlag, 1);
+  const successFlag = args.indexOf("--success-latency");
+  if (successFlag >= 0) args.splice(successFlag, 1);
   const latencyFlag = args.indexOf("--latency");
   if (latencyFlag >= 0) args.splice(latencyFlag, 1);
   const incidentFlag = args.indexOf("--fail-on-incident");
@@ -99,7 +101,7 @@ try {
   }
   const objective = parseObjective();
   if (sloGate >= 0 && !objective) throw new Error(usage);
-  if (windowFlag >= 0 && !objective && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0) throw new Error(usage);
+  if (windowFlag >= 0 && !objective && successFlag < 0 && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0) throw new Error(usage);
   if (objective) objective.last = limit;
   db = new DatabaseSync(path, { readOnly: true });
   const rows = db.prepare(`
@@ -125,16 +127,18 @@ try {
            json_group_array(status) FILTER (WHERE $failures AND position <= $limit AND failure IS NOT NULL) AS codes,
            MAX(checked_at) FILTER (WHERE position = 1) AS last_start,
            json_group_array(latency_ms) FILTER (WHERE $latency AND position <= $limit) AS timings,
+           json_group_array(latency_ms)
+             FILTER (WHERE $success AND position <= $limit AND failure IS NULL) AS success_timings,
            MIN(checked_at) FILTER (WHERE position <= $limit) AS earliest_ms,
            MAX(checked_at) FILTER (WHERE position <= $limit) AS latest_ms
     FROM endpoints e LEFT JOIN ranked c ON c.endpoint_id = e.id
     LEFT JOIN incidents i ON i.endpoint_id = e.id AND i.resolved_at IS NULL
     LEFT JOIN recovery r ON r.endpoint_id = e.id
     GROUP BY e.id, i.opened_at, i.failures ORDER BY e.id
-  `).all({ $transitions: Number(transitionsFlag >= 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
+  `).all({ $success: Number(successFlag >= 0), $transitions: Number(transitionsFlag >= 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
   // Use one observation time and insertion order, even after a backward clock correction.
   const now = Date.now();
-  const endpoints = rows.map(({ outcomes, codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+  const endpoints = rows.map(({ success_timings, outcomes, codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
     if (transitionsFlag >= 0) {
       const history = JSON.parse(outcomes);
       let drops = 0, recoveries = 0;
@@ -159,6 +163,7 @@ try {
       row.recovery = { resolved: resolved ?? 0, clock_skew: invalid ?? 0, mean_ms, longest_ms };
     }
     if (thresholdFlag >= 0) row.consecutive_failures = streak;
+    if (successFlag >= 0) row.success_latency = distribution(JSON.parse(success_timings));
     if (latencyFlag >= 0) row.latency = distribution(JSON.parse(timings));
     if (maxAgeMs !== null) row.freshness = freshness(last_start, now, maxAgeMs);
     if (objective) row.slo = budget({ samples, successes, earliest_ms, latest_ms }, objective);

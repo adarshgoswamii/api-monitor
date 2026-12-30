@@ -141,3 +141,7 @@ Run `node report.mjs --transitions --last 20 --failures`. Each endpoint reports 
 ### Guard against a cold monitoring history
 
 Run `node report.mjs --slo 99 --last 100 --fail-on-slo --min-samples 20` before a rollout. A new endpoint with one successful probe can meet the percentage target but still lack evidence. The gate returns 5 if any active endpoint has too few checks. Each endpoint reports `slo.samples_needed` separately from its observed percentage and status. Choose a positive minimum no larger than the window. Paused endpoints remain visible without blocking the rollout.
+
+### Separate response latency from failed probes
+
+Run `node report.mjs --last 20 --latency --success-latency` to compare all attempts with successful responses. Fast failures can mask slow successful requests, while timeouts can inflate the overall p95. The report selects the most recent 20 checks per endpoint first, then excludes failures from `success_latency`. A window with no successes has zero samples and null timings.

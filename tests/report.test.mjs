@@ -350,3 +350,20 @@ test("SLO gates can require a minimum number of observations per active endpoint
   await monitor.check(id);
   assert.equal(gate("2").status, 0);
 });
+
+test("successful latency excludes failed probes without pulling in older successes", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  const id = monitor.register({ target: "checkout", mode: "sample", name: "Demo", timeoutMs: 500 });
+  for (let i = 0; i < 3; i++) {
+    now += 20000;
+    await monitor.check(id);
+  }
+  const report = n => JSON.parse(run("--success-latency", "--latency", "--last", n).stdout).endpoints[0];
+  assert.equal(report("3").latency.samples, 3);
+  assert.equal(report("3").success_latency.samples, 2);
+  assert.deepEqual(report("1").success_latency, { samples: 0, p50_ms: null, p95_ms: null, max_ms: null });
+  assert.equal(run("--success-latency", "--last", "2").status, 0);
+});
