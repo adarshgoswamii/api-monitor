@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--min-active COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
+const usage = "Usage: node report.mjs [--min-active COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--max-success-p95-ms MS] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -73,6 +73,14 @@ try {
   if (recoveryFlag >= 0) args.splice(recoveryFlag, 1);
   const successFlag = args.indexOf("--success-latency");
   if (successFlag >= 0) args.splice(successFlag, 1);
+  const p95Flag = args.indexOf("--max-success-p95-ms");
+  let maxP95 = null;
+  if (p95Flag >= 0) {
+    const [, ms] = args.splice(p95Flag, 2);
+    if (!/^[1-9]\d*$/.test(ms) || !Number.isSafeInteger(Number(ms))) throw new Error(usage);
+    maxP95 = Number(ms);
+  }
+  const includeSuccess = successFlag >= 0 || maxP95 !== null;
   const latencyFlag = args.indexOf("--latency");
   if (latencyFlag >= 0) args.splice(latencyFlag, 1);
   const incidentFlag = args.indexOf("--fail-on-incident");
@@ -108,7 +116,7 @@ try {
   }
   const objective = parseObjective();
   if (sloGate >= 0 && !objective) throw new Error(usage);
-  if (windowFlag >= 0 && !objective && successFlag < 0 && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0) throw new Error(usage);
+  if (windowFlag >= 0 && !objective && !includeSuccess && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0) throw new Error(usage);
   if (objective) objective.last = limit;
   db = new DatabaseSync(path, { readOnly: true });
   const rows = db.prepare(`
@@ -142,7 +150,7 @@ try {
     LEFT JOIN incidents i ON i.endpoint_id = e.id AND i.resolved_at IS NULL
     LEFT JOIN recovery r ON r.endpoint_id = e.id
     GROUP BY e.id, i.opened_at, i.failures ORDER BY e.id
-  `).all({ $success: Number(successFlag >= 0), $transitions: Number(transitionsFlag >= 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
+  `).all({ $success: Number(includeSuccess), $transitions: Number(transitionsFlag >= 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
   // Use one observation time and insertion order, even after a backward clock correction.
   const now = Date.now();
   const endpoints = rows.map(({ success_timings, outcomes, codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
@@ -170,7 +178,12 @@ try {
       row.recovery = { resolved: resolved ?? 0, clock_skew: invalid ?? 0, mean_ms, longest_ms };
     }
     if (thresholdFlag >= 0) row.consecutive_failures = streak;
-    if (successFlag >= 0) row.success_latency = distribution(JSON.parse(success_timings));
+    if (includeSuccess) row.success_latency = distribution(JSON.parse(success_timings));
+    if (maxP95 !== null) {
+      const observed = row.success_latency.p95_ms;
+      row.success_latency.max_allowed_p95_ms = maxP95;
+      row.success_latency.status = observed === null ? "unknown" : observed > maxP95 ? "breached" : "met";
+    }
     if (latencyFlag >= 0) row.latency = distribution(JSON.parse(timings));
     if (maxAgeMs !== null) row.freshness = freshness(last_start, now, maxAgeMs);
     if (objective) row.slo = budget({ samples, successes, earliest_ms, latest_ms }, objective);
@@ -192,6 +205,8 @@ try {
     process.exitCode = 5;
   } else if (report.coverage?.missing) {
     process.exitCode = 6;
+  } else if (maxP95 !== null && endpoints.some(row => !row.paused && row.success_latency.status !== "met")) {
+    process.exitCode = 7;
   }
 } catch (error) {
   const invalid = error.message === usage;

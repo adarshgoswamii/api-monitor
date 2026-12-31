@@ -392,3 +392,37 @@ test("coverage gate detects absent and paused monitors independently of probe hi
     assert.equal(run("--min-active", ...args).status, 2);
   }
 });
+
+test("successful p95 gate evaluates recent responses, fails closed on missing evidence and respects precedence", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  monitor.register({ target: "checkout", name: "Private", timeoutMs: 500, mode: "sample" });
+  const gate = (...args) => run("--max-success-p95-ms", "115", ...args);
+  assert.equal(gate().status, 7);
+  for (let i = 0; i < 3; i++) {
+    now += 20000;
+    await monitor.check(1);
+  }
+  const result = gate("--last", "3", "--latency");
+  assert.equal(result.status, 0);
+  const [row] = JSON.parse(result.stdout).endpoints;
+  assert.equal(row.latency.p95_ms, 190);
+  assert.deepEqual(row.success_latency, {
+    samples: 2, p50_ms: 103, p95_ms: 115, max_ms: 115, max_allowed_p95_ms: 115, status: "met",
+  });
+  const short = gate("--last", "1");
+  assert.equal(short.status, 7);
+  assert.equal(JSON.parse(short.stdout).endpoints[0].success_latency.status, "unknown");
+  const slow = run("--max-success-p95-ms", "114", "--success-latency");
+  assert.equal(slow.status, 7);
+  assert.equal(JSON.parse(slow.stdout).endpoints[0].success_latency.status, "breached");
+  assert.equal(gate("--last", "1", "--min-active", "2").status, 6);
+  assert.equal(gate("--last", "1", "--fail-on-incident").status, 3);
+  monitor.setPaused(1, true);
+  assert.equal(gate("--last", "1").status, 0);
+  for (const args of [[], ["0"], ["2.5"], ["9007199254740992"], ["5", "--max-success-p95-ms", "1"]]) {
+    assert.equal(run("--max-success-p95-ms", ...args).status, 2);
+  }
+});

@@ -151,3 +151,9 @@ Run `node report.mjs --last 20 --latency --success-latency` to compare all attem
 Run `node report.mjs --min-active 2 --max-age 180 --fail-on-stale` to require two unpaused endpoints and recent checks. A fresh database or accidentally paused inventory can otherwise pass the freshness gate. The positive integer minimum counts configured, unpaused sample and live endpoints even before their first probe. Use a live-only database for production checks.
 
 The optional top-level `coverage` object reports `active`, `required` and `missing`. A shortfall returns exit 6 after the incident, freshness and SLO gates. Omitting the flag preserves the original report.
+
+### Block a rollout on slow successful responses
+
+Run `node report.mjs --last 20 --max-success-p95-ms 300 --slo 95 --fail-on-slo --min-active 1` to check responsiveness alongside availability and coverage. The positive integer limit applies to the nearest-rank p95 of successful checks within the latest 20 attempts. Equality passes. Failed probes stay in the availability denominator.
+
+This enables `success_latency` and adds `max_allowed_p95_ms` and `status`. Exit 7 means an unpaused endpoint exceeded the limit (`breached`) or had no recent success (`unknown`). Earlier gates take precedence. Paused endpoints still report their latency. Small samples are noisy, so inspect `success_latency.samples` before drawing conclusions.
