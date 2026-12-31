@@ -367,3 +367,28 @@ test("successful latency excludes failed probes without pulling in older success
   assert.deepEqual(report("1").success_latency, { samples: 0, p50_ms: null, p95_ms: null, max_ms: null });
   assert.equal(run("--success-latency", "--last", "2").status, 0);
 });
+
+test("coverage gate detects absent and paused monitors independently of probe history", async t => {
+  const { path, run } = temporaryReport(t);
+  const monitor = new Monitor({ path });
+  t.after(() => monitor.close());
+  assert.equal(run("--fail-on-stale", "--max-age", "60").status, 0);
+  assert.equal(run("--min-active", "1").status, 6);
+  for (const target of ["catalog", "outage"]) {
+    monitor.register({ target, name: "Private", timeoutMs: 500, mode: "sample" });
+  }
+  assert.equal(run("--min-active", "2").status, 0);
+  monitor.setPaused(1, true);
+  const result = run("--min-active", "2");
+  assert.equal(result.status, 6);
+  assert.deepEqual(JSON.parse(result.stdout).coverage, { active: 1, required: 2, missing: 1 });
+  assert.equal(run("--min-active", "2", "--max-age", "60", "--fail-on-stale").status, 4);
+  await monitor.check(2);
+  assert.equal(run("--min-active", "2", "--fail-on-incident").status, 3);
+  monitor.setPaused(2, true);
+  assert.equal(run("--min-active", "1").status, 6);
+  assert.equal(JSON.parse(run().stdout).coverage, undefined);
+  for (const args of [[], ["0"], ["1.5"], ["9007199254740992"], ["1", "--min-active", "2"]]) {
+    assert.equal(run("--min-active", ...args).status, 2);
+  }
+});

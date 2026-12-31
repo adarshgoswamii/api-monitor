@@ -145,3 +145,9 @@ Run `node report.mjs --slo 99 --last 100 --fail-on-slo --min-samples 20` before 
 ### Separate response latency from failed probes
 
 Run `node report.mjs --last 20 --latency --success-latency` to compare all attempts with successful responses. Fast failures can mask slow successful requests, while timeouts can inflate the overall p95. The report selects the most recent 20 checks per endpoint first, then excludes failures from `success_latency`. A window with no successes has zero samples and null timings.
+
+### Detect missing monitoring coverage
+
+Run `node report.mjs --min-active 2 --max-age 180 --fail-on-stale` to require two unpaused endpoints and recent checks. A fresh database or accidentally paused inventory can otherwise pass the freshness gate. The positive integer minimum counts configured, unpaused sample and live endpoints even before their first probe. Use a live-only database for production checks.
+
+The optional top-level `coverage` object reports `active`, `required` and `missing`. A shortfall returns exit 6 after the incident, freshness and SLO gates. Omitting the flag preserves the original report.

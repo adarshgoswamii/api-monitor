@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
+const usage = "Usage: node report.mjs [--min-active COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -58,6 +58,13 @@ function budget(row, objective) {
 const path = process.env.MONITOR_DB ?? fileURLToPath(new URL("./data/monitor.sqlite", import.meta.url));
 let db;
 try {
+  const coverageFlag = args.indexOf("--min-active");
+  let minActive = 0;
+  if (coverageFlag >= 0) {
+    const [, count] = args.splice(coverageFlag, 2);
+    if (!/^[1-9]\d*$/.test(count) || !Number.isSafeInteger(Number(count))) throw new Error(usage);
+    minActive = Number(count);
+  }
   const transitionsFlag = args.indexOf("--transitions");
   if (transitionsFlag >= 0) args.splice(transitionsFlag, 1);
   const failureFlag = args.indexOf("--failures");
@@ -170,7 +177,12 @@ try {
     if (sampleFlag >= 0) row.slo.samples_needed = Math.max(0, required - samples);
     return row;
   });
-  console.log(JSON.stringify({ endpoints }));
+  const report = { endpoints };
+  if (minActive) {
+    const active = endpoints.filter(row => !row.paused).length;
+    report.coverage = { active, required: minActive, missing: Math.max(0, minActive - active) };
+  }
+  console.log(JSON.stringify(report));
   // Keep stdout usable for diagnostics while distinguishing outages from CLI errors.
   if (incidentFlag >= 0 && rows.some(row => row.streak >= minimum)) {
     process.exitCode = 3;
@@ -178,6 +190,8 @@ try {
     process.exitCode = 4;
   } else if (sloGate >= 0 && endpoints.some(row => !row.paused && (row.slo.status !== "met" || row.slo.samples < required))) {
     process.exitCode = 5;
+  } else if (report.coverage?.missing) {
+    process.exitCode = 6;
   }
 } catch (error) {
   const invalid = error.message === usage;
