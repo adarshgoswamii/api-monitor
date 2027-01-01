@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--mode live|sample] [--min-active COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--max-success-p95-ms MS] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
+const usage = "Usage: node report.mjs [--mode live|sample] [--min-active COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--max-success-p95-ms MS [--min-success-samples COUNT]] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -121,6 +121,13 @@ try {
     if (sloGate < 0 || !/^[1-9]\d*$/.test(count) || Number(count) > limit) throw new Error(usage);
     required = Number(count);
   }
+  const successSamplesFlag = args.indexOf("--min-success-samples");
+  let minSuccessSamples = 0;
+  if (successSamplesFlag >= 0) {
+    const [, count] = args.splice(successSamplesFlag, 2);
+    if (maxP95 === null || !/^[1-9]\d*$/.test(count) || Number(count) > limit) throw new Error(usage);
+    minSuccessSamples = Number(count);
+  }
   const objective = parseObjective();
   if (sloGate >= 0 && !objective) throw new Error(usage);
   if (windowFlag >= 0 && !objective && !includeSuccess && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0) throw new Error(usage);
@@ -189,6 +196,9 @@ try {
     if (includeSuccess) row.success_latency = distribution(JSON.parse(success_timings));
     if (maxP95 !== null) {
       const observed = row.success_latency.p95_ms;
+      if (minSuccessSamples) {
+        row.success_latency.samples_needed = Math.max(0, minSuccessSamples - row.success_latency.samples);
+      }
       row.success_latency.max_allowed_p95_ms = maxP95;
       row.success_latency.status = observed === null ? "unknown" : observed > maxP95 ? "breached" : "met";
     }
@@ -214,7 +224,8 @@ try {
     process.exitCode = 5;
   } else if (report.coverage?.missing) {
     process.exitCode = 6;
-  } else if (maxP95 !== null && endpoints.some(row => !row.paused && row.success_latency.status !== "met")) {
+  } else if (maxP95 !== null && endpoints.some(row => !row.paused &&
+      (row.success_latency.status !== "met" || row.success_latency.samples_needed > 0))) {
     process.exitCode = 7;
   }
 } catch (error) {

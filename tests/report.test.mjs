@@ -452,3 +452,28 @@ test("mode isolates live coverage and incident decisions from sample endpoints",
     assert.equal(run("--mode", ...args).status, 2);
   }
 });
+
+test("p95 evidence requires enough successes within the attempt window", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  monitor.register({ target: "checkout", name: "Private", timeoutMs: 500, mode: "sample" });
+  const gate = (...args) => run("--max-success-p95-ms", "115", "--min-success-samples", ...args);
+  for (let i = 0; i < 3; i++) {
+    now += 20000;
+    await monitor.check(1);
+  }
+  const short = gate("2", "--last", "2");
+  assert.equal(short.status, 7);
+  const [row] = JSON.parse(short.stdout).endpoints;
+  assert.equal(row.success_latency.status, "met");
+  assert.equal(row.success_latency.samples_needed, 1);
+  const enough = gate("2", "--last", "3");
+  assert.equal(enough.status, 0);
+  assert.equal(JSON.parse(enough.stdout).endpoints[0].success_latency.samples_needed, 0);
+  assert.equal(run("--min-success-samples", "2", "--success-latency").status, 2);
+  for (const args of [[], ["0"], ["2.5"], ["101"], ["3", "--last", "2"]]) {
+    assert.equal(gate(...args).status, 2);
+  }
+});
