@@ -426,3 +426,29 @@ test("successful p95 gate evaluates recent responses, fails closed on missing ev
     assert.equal(run("--max-success-p95-ms", ...args).status, 2);
   }
 });
+
+test("mode isolates live coverage and incident decisions from sample endpoints", async t => {
+  const { path, run } = temporaryReport(t);
+  const monitor = new Monitor({ path, allowedHosts: new Set(["example.org"]), probe: async () => {
+    throw new Error("No network expected");
+  } });
+  t.after(() => monitor.close());
+  monitor.register({ target: "outage", mode: "sample", name: "Demo", timeoutMs: 500 });
+  await monitor.check(1);
+  const live = () => run("--mode", "live", "--min-active", "1", "--fail-on-incident");
+  assert.equal(live().status, 6);
+  assert.deepEqual(JSON.parse(live().stdout).endpoints, []);
+  monitor.register({ target: "https://example.org", mode: "live", name: "Private", timeoutMs: 500 });
+  const result = live();
+  assert.equal(result.status, 0);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.mode, "live");
+  assert.deepEqual(report.endpoints.map(row => row.id), [2]);
+  assert.equal(run("--mode", "sample", "--fail-on-incident").status, 3);
+  assert.equal(run("--mode", "live", "--max-age", "1", "--fail-on-stale").status, 4);
+  assert.equal(run("--fail-on-incident").status, 3);
+  assert.equal(JSON.parse(run().stdout).mode, undefined);
+  for (const args of [[], ["all"], ["sample", "--mode", "live"]]) {
+    assert.equal(run("--mode", ...args).status, 2);
+  }
+});

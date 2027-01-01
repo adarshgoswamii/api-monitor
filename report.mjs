@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--min-active COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--max-success-p95-ms MS] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
+const usage = "Usage: node report.mjs [--mode live|sample] [--min-active COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--max-success-p95-ms MS] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -58,6 +58,13 @@ function budget(row, objective) {
 const path = process.env.MONITOR_DB ?? fileURLToPath(new URL("./data/monitor.sqlite", import.meta.url));
 let db;
 try {
+  const modeFlag = args.indexOf("--mode");
+  let mode = null;
+  if (modeFlag >= 0) {
+    const [, value] = args.splice(modeFlag, 2);
+    if (value !== "live" && value !== "sample") throw new Error(usage);
+    mode = value;
+  }
   const coverageFlag = args.indexOf("--min-active");
   let minActive = 0;
   if (coverageFlag >= 0) {
@@ -149,8 +156,9 @@ try {
     FROM endpoints e LEFT JOIN ranked c ON c.endpoint_id = e.id
     LEFT JOIN incidents i ON i.endpoint_id = e.id AND i.resolved_at IS NULL
     LEFT JOIN recovery r ON r.endpoint_id = e.id
+    WHERE $mode IS NULL OR e.mode = $mode
     GROUP BY e.id, i.opened_at, i.failures ORDER BY e.id
-  `).all({ $success: Number(includeSuccess), $transitions: Number(transitionsFlag >= 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
+  `).all({ $mode: mode, $success: Number(includeSuccess), $transitions: Number(transitionsFlag >= 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
   // Use one observation time and insertion order, even after a backward clock correction.
   const now = Date.now();
   const endpoints = rows.map(({ success_timings, outcomes, codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
@@ -191,6 +199,7 @@ try {
     return row;
   });
   const report = { endpoints };
+  if (mode) report.mode = mode;
   if (minActive) {
     const active = endpoints.filter(row => !row.paused).length;
     report.coverage = { active, required: minActive, missing: Math.max(0, minActive - active) };

@@ -148,7 +148,7 @@ Run `node report.mjs --last 20 --latency --success-latency` to compare all attem
 
 ### Detect missing monitoring coverage
 
-Run `node report.mjs --min-active 2 --max-age 180 --fail-on-stale` to require two unpaused endpoints and recent checks. A fresh database or accidentally paused inventory can otherwise pass the freshness gate. The positive integer minimum counts configured, unpaused sample and live endpoints even before their first probe. Use a live-only database for production checks.
+Run `node report.mjs --min-active 2 --max-age 180 --fail-on-stale` to require two unpaused endpoints and recent checks. A fresh database or accidentally paused inventory can otherwise pass the freshness gate. The positive integer minimum counts configured, unpaused sample and live endpoints even before their first probe. For mixed databases, run `node report.mjs --mode live --min-active 1 --fail-on-incident`. This excludes simulated outages and prevents sample endpoints from satisfying live coverage. All gates and endpoint summaries use the selected mode. The report echoes the selection in `mode`. Use `--mode sample` to inspect simulations alone. With no matching endpoints, the report is empty and a positive coverage requirement returns 6.
 
 The optional top-level `coverage` object reports `active`, `required` and `missing`. A shortfall returns exit 6 after the incident, freshness and SLO gates. Omitting the flag preserves the original report.
 
