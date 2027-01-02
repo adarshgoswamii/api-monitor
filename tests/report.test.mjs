@@ -477,3 +477,27 @@ test("p95 evidence requires enough successes within the attempt window", async t
     assert.equal(gate(...args).status, 2);
   }
 });
+
+test("recovery requires trailing successes even after an incident closes", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 0;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  monitor.register({ target: "checkout", name: "Checkout", timeoutMs: 500, mode: "sample" });
+  const gate = (...args) => run("--min-success-streak", "2", "--last", "3", ...args);
+  assert.equal(gate().status, 8);
+  for (const expected of [1, 2, 0, 1, 2]) {
+    now += 20000;
+    await monitor.check(1);
+    const result = gate("--transitions");
+    const [row] = JSON.parse(result.stdout).endpoints;
+    assert.deepEqual(row.success_streak, { consecutive: expected, required: 2, needed: 2 - expected });
+    assert.equal(result.status, expected === 2 ? 0 : 8);
+    if (expected === 0) assert.equal(gate("--fail-on-incident").status, 3);
+  }
+  monitor.setPaused(1, true);
+  assert.equal(run("--min-success-streak", "3").status, 0);
+  for (const args of [[], ["0"], ["101"], ["3", "--last", "2"], ["1.1"]]) {
+    assert.equal(run("--min-success-streak", ...args).status, 2);
+  }
+});

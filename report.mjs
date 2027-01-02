@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--mode live|sample] [--min-active COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--max-success-p95-ms MS [--min-success-samples COUNT]] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
+const usage = "Usage: node report.mjs [--mode live|sample] [--min-active COUNT] [--min-success-streak COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--max-success-p95-ms MS [--min-success-samples COUNT]] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
 
 function parseMaxAge() {
   const index = args.indexOf("--max-age");
@@ -128,9 +128,16 @@ try {
     if (maxP95 === null || !/^[1-9]\d*$/.test(count) || Number(count) > limit) throw new Error(usage);
     minSuccessSamples = Number(count);
   }
+  const streakFlag = args.indexOf("--min-success-streak");
+  let minStreak = 0;
+  if (streakFlag >= 0) {
+    const [, count] = args.splice(streakFlag, 2);
+    if (!/^[1-9]\d*$/.test(count) || Number(count) > limit) throw new Error(usage);
+    minStreak = Number(count);
+  }
   const objective = parseObjective();
   if (sloGate >= 0 && !objective) throw new Error(usage);
-  if (windowFlag >= 0 && !objective && !includeSuccess && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0) throw new Error(usage);
+  if (windowFlag >= 0 && !objective && !includeSuccess && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0 && !minStreak) throw new Error(usage);
   if (objective) objective.last = limit;
   db = new DatabaseSync(path, { readOnly: true });
   const rows = db.prepare(`
@@ -165,12 +172,16 @@ try {
     LEFT JOIN recovery r ON r.endpoint_id = e.id
     WHERE $mode IS NULL OR e.mode = $mode
     GROUP BY e.id, i.opened_at, i.failures ORDER BY e.id
-  `).all({ $mode: mode, $success: Number(includeSuccess), $transitions: Number(transitionsFlag >= 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
+  `).all({ $mode: mode, $success: Number(includeSuccess), $transitions: Number(transitionsFlag >= 0 || minStreak > 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
   // Use one observation time and insertion order, even after a backward clock correction.
   const now = Date.now();
   const endpoints = rows.map(({ success_timings, outcomes, codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+    const history = transitionsFlag >= 0 || minStreak ? JSON.parse(outcomes) : [];
+    if (minStreak) {
+      const consecutive = history.length - 1 - history.lastIndexOf(0);
+      row.success_streak = { consecutive, required: minStreak, needed: Math.max(0, minStreak - consecutive) };
+    }
     if (transitionsFlag >= 0) {
-      const history = JSON.parse(outcomes);
       let drops = 0, recoveries = 0;
       for (let i = 1; i < history.length; i++) {
         if (history[i] === history[i - 1]) continue;
@@ -227,6 +238,8 @@ try {
   } else if (maxP95 !== null && endpoints.some(row => !row.paused &&
       (row.success_latency.status !== "met" || row.success_latency.samples_needed > 0))) {
     process.exitCode = 7;
+  } else if (minStreak && endpoints.some(row => !row.paused && row.success_streak.needed)) {
+    process.exitCode = 8;
   }
 } catch (error) {
   const invalid = error.message === usage;
