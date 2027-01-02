@@ -2,10 +2,10 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
-const usage = "Usage: node report.mjs [--mode live|sample] [--min-active COUNT] [--min-success-streak COUNT] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--max-success-p95-ms MS [--min-success-samples COUNT]] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
+const usage = "Usage: node report.mjs [--mode live|sample] [--min-active COUNT] [--min-success-streak COUNT] [--max-gap SECONDS] [--transitions] [--failures] [--recovery] [--latency] [--success-latency] [--max-success-p95-ms MS [--min-success-samples COUNT]] [--fail-on-incident [--min-failures COUNT]] [--max-age SECONDS [--fail-on-stale]] [--slo PERCENT [--fail-on-slo [--min-samples N]]] [--last CHECKS]";
 
-function parseMaxAge() {
-  const index = args.indexOf("--max-age");
+function parseSeconds(flag) {
+  const index = args.indexOf(flag);
   if (index < 0) return null;
   const [, seconds] = args.splice(index, 2);
   if (!/^[1-9]\d*$/.test(seconds) || !Number.isSafeInteger(Number(seconds) * 1000)) {
@@ -103,7 +103,8 @@ try {
   }
   const freshnessFlag = args.indexOf("--fail-on-stale");
   if (freshnessFlag >= 0) args.splice(freshnessFlag, 1);
-  const maxAgeMs = parseMaxAge();
+  const maxAgeMs = parseSeconds("--max-age");
+  const maxGapMs = parseSeconds("--max-gap");
   if (freshnessFlag >= 0 && maxAgeMs === null) throw new Error(usage);
   const windowFlag = args.indexOf("--last");
   let limit = 100;
@@ -112,6 +113,7 @@ try {
     if (!/^(?:[1-9]\d?|100)$/.test(count)) throw new Error(usage);
     limit = Number(count);
   }
+  if (maxGapMs && limit < 2) throw new Error(usage);
   const sloGate = args.indexOf("--fail-on-slo");
   if (sloGate >= 0) args.splice(sloGate, 1);
   const sampleFlag = args.indexOf("--min-samples");
@@ -137,7 +139,7 @@ try {
   }
   const objective = parseObjective();
   if (sloGate >= 0 && !objective) throw new Error(usage);
-  if (windowFlag >= 0 && !objective && !includeSuccess && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0 && !minStreak) throw new Error(usage);
+  if (windowFlag >= 0 && !objective && !includeSuccess && latencyFlag < 0 && failureFlag < 0 && transitionsFlag < 0 && !minStreak && !maxGapMs) throw new Error(usage);
   if (objective) objective.last = limit;
   db = new DatabaseSync(path, { readOnly: true });
   const rows = db.prepare(`
@@ -161,6 +163,8 @@ try {
            json_group_array(failure IS NULL ORDER BY c.id)
              FILTER (WHERE $transitions AND position <= $limit) AS outcomes,
            json_group_array(status) FILTER (WHERE $failures AND position <= $limit AND failure IS NOT NULL) AS codes,
+           json_group_array(checked_at ORDER BY c.id)
+             FILTER (WHERE $gaps AND position <= $limit) AS starts,
            MAX(checked_at) FILTER (WHERE position = 1) AS last_start,
            json_group_array(latency_ms) FILTER (WHERE $latency AND position <= $limit) AS timings,
            json_group_array(latency_ms)
@@ -172,10 +176,22 @@ try {
     LEFT JOIN recovery r ON r.endpoint_id = e.id
     WHERE $mode IS NULL OR e.mode = $mode
     GROUP BY e.id, i.opened_at, i.failures ORDER BY e.id
-  `).all({ $mode: mode, $success: Number(includeSuccess), $transitions: Number(transitionsFlag >= 0 || minStreak > 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
+  `).all({ $gaps: Number(maxGapMs !== null), $mode: mode, $success: Number(includeSuccess), $transitions: Number(transitionsFlag >= 0 || minStreak > 0), $failures: Number(failureFlag >= 0), $recovery: Number(recoveryFlag >= 0), $latency: Number(latencyFlag >= 0), $limit: limit });
   // Use one observation time and insertion order, even after a backward clock correction.
   const now = Date.now();
-  const endpoints = rows.map(({ success_timings, outcomes, codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+  const endpoints = rows.map(({ starts, success_timings, outcomes, codes, resolved, invalid, mean_ms, longest_ms, streak, timings, last_start, samples, successes, earliest_ms, latest_ms, ...row }) => {
+    if (maxGapMs) {
+      const checks = JSON.parse(starts);
+      let longest = null, skew = 0, exceeded = 0;
+      for (let i = 1; i < checks.length; i++) {
+        const gap = checks[i] - checks[i - 1];
+        if (gap < 0) { skew++; continue; }
+        longest = Math.max(longest ?? 0, gap);
+        if (gap > maxGapMs) exceeded++;
+      }
+      row.cadence = { samples: checks.length, limit_ms: maxGapMs, longest_ms: longest,
+        exceeded, clock_skew: skew, status: checks.length < 2 ? "unknown" : exceeded || skew ? "breached" : "met" };
+    }
     const history = transitionsFlag >= 0 || minStreak ? JSON.parse(outcomes) : [];
     if (minStreak) {
       const consecutive = history.length - 1 - history.lastIndexOf(0);
@@ -240,6 +256,8 @@ try {
     process.exitCode = 7;
   } else if (minStreak && endpoints.some(row => !row.paused && row.success_streak.needed)) {
     process.exitCode = 8;
+  } else if (maxGapMs && endpoints.some(row => !row.paused && row.cadence.status !== "met")) {
+    process.exitCode = 9;
   }
 } catch (error) {
   const invalid = error.message === usage;

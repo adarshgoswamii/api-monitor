@@ -501,3 +501,33 @@ test("recovery requires trailing successes even after an incident closes", async
     assert.equal(run("--min-success-streak", ...args).status, 2);
   }
 });
+
+test("cadence detects hidden gaps and clock rollback within each selected window", async t => {
+  const { path, run } = temporaryReport(t);
+  let now = 10000;
+  const monitor = new Monitor({ path, now: () => now });
+  t.after(() => monitor.close());
+  monitor.register({ target: "catalog", name: "Catalog", timeoutMs: 500, mode: "sample" });
+  const gate = (...args) => run("--max-gap", "20", ...args);
+  assert.equal(gate().status, 9);
+  await monitor.check(1);
+  assert.equal(gate().status, 9);
+  now += 20001;
+  await monitor.check(1);
+  now += 20000;
+  await monitor.check(1);
+  const result = gate();
+  assert.equal(result.status, 9);
+  assert.deepEqual(JSON.parse(result.stdout).endpoints[0].cadence,
+    { samples: 3, limit_ms: 20000, longest_ms: 20001, exceeded: 1, clock_skew: 0, status: "breached" });
+  assert.equal(gate("--last", "2").status, 0);
+  now -= 1;
+  await monitor.check(1);
+  const rollback = gate("--last", "2");
+  assert.equal(rollback.status, 9);
+  assert.equal(JSON.parse(rollback.stdout).endpoints[0].cadence.clock_skew, 1);
+  monitor.setPaused(1, true);
+  assert.equal(gate().status, 0);
+  assert.equal(gate("--last", "1").status, 2);
+  for (const value of ["0", "-1", "1.5", "9007199254740991"]) assert.equal(run("--max-gap", value).status, 2);
+});

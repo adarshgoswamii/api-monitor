@@ -161,3 +161,9 @@ This enables `success_latency` and adds `max_allowed_p95_ms` and `status`. Exit 
 ### Require a stable recovery
 
 Run `node report.mjs --mode live --min-active 1 --min-success-streak 3 --max-age 120 --fail-on-stale` before resuming traffic. A single success closes an incident, but this gate requires three consecutive successes at the end of each active endpoint's history. A failed check resets the streak. The count is bounded by `--last` (default 100). The required value must be between one and that window size. Exit 8 indicates insufficient consecutive successes, including an unchecked endpoint. Earlier gates take precedence. Paused endpoints still show their streak.
+
+### Detect missed probes after a scheduler restart
+
+Run `node report.mjs --mode live --last 20 --max-gap 180 --max-age 180 --fail-on-stale --min-active 1`. A fresh check can hide a long monitoring outage. The cadence gate compares adjacent probe start times in insertion order, including failed checks. It measures gaps within the window only, so keep the separate freshness check for the time since the latest probe. Use positive whole seconds and a window of at least two checks.
+
+Exit 9 signals an active endpoint with fewer than two samples, a backward clock jump or a gap strictly above the limit. Earlier gates take precedence. The report includes the longest nonnegative gap, count of excessive intervals and count of backward jumps. A gap alone cannot distinguish downtime from intentional pauses.
